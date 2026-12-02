@@ -1,0 +1,65 @@
+# -*- coding: utf-8 -*-
+"""采集入口：先支持实习僧，BOSS 后续接入。"""
+
+import argparse
+import sys
+
+from common.raw_store import new_batch_id
+from process.parse_boss import parse_batch as parse_boss_batch
+from process.parse_shixiseng import parse_batch as parse_shixiseng_batch
+from sources.boss.crawler import crawl as crawl_boss
+from sources.shixiseng.crawler import crawl as crawl_shixiseng
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='岗位采集 → 原文 → ODS')
+    parser.add_argument('--platform', default='shixiseng',
+                        choices=['shixiseng', 'boss'])
+    parser.add_argument('--keyword', required=True, help='搜索关键词')
+    parser.add_argument('--city', default='全国', help='城市参数')
+    parser.add_argument('--limit', type=int, default=10, help='最多抓多少条')
+    parser.add_argument('--batch-id', help='不填则自动生成')
+    parser.add_argument('--no-detail', action='store_true',
+                        help='BOSS 只抓列表，不抓详情')
+    parser.add_argument('--job-type', choices=['实习', '全职'],
+                        help='岗位类型，写入 ods_crawl_log.job_type_param')
+    parser.add_argument('--parse', action='store_true',
+                        help='抓完后立即解析进 ODS')
+    args = parser.parse_args(argv)
+
+    batch_id = args.batch_id or new_batch_id()
+
+    if args.platform == 'boss':
+        _, stats = crawl_boss(
+            keyword=args.keyword,
+            city=args.city,
+            limit=args.limit,
+            batch_id=batch_id,
+            with_detail=not args.no_detail,
+            job_type=args.job_type,
+        )
+        if args.parse:
+            parse_boss_batch(batch_id)
+    else:
+        _, stats = crawl_shixiseng(
+            keyword=args.keyword,
+            city=args.city,
+            limit=args.limit,
+            batch_id=batch_id,
+            job_type=args.job_type,
+        )
+        if args.parse:
+            parse_shixiseng_batch(batch_id)
+
+    print('\nbatch_id = %s' % batch_id)
+    print('stats = %s' % stats)
+    return 0
+
+
+if __name__ == '__main__':
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding='utf-8', errors='replace')
+        except (AttributeError, ValueError, OSError):
+            pass
+    sys.exit(main() or 0)

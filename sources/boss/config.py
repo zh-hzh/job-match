@@ -1,0 +1,60 @@
+# -*- coding: utf-8 -*-
+"""BOSS 浏览器与城市配置。"""
+
+import json
+import os
+
+from DrissionPage import ChromiumOptions
+
+from sources.browser_finder import find_chrome_browser
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+CITY_DATA_PATH = os.path.join(ROOT, 'configs', 'weizhi.json')
+
+# 直接复用 boss-crawler 已经登录的浏览器 profile，避免重新扫码。
+USER_DATA_DIR = os.getenv(
+    'BOSS_USER_DATA_DIR',
+    r'D:\projects\boss-crawler\assets\chrome_user_data',
+)
+os.makedirs(USER_DATA_DIR, exist_ok=True)
+
+co = ChromiumOptions()
+_browser = find_chrome_browser()
+if _browser:
+    co.set_browser_path(_browser)
+co.no_imgs(False)
+co.set_argument('--user-data-dir', USER_DATA_DIR)
+co.set_argument('--disable-blink-features=AutomationControlled')
+
+MAX_PAGES = 10
+SLEEP_PAGE = 1.5
+SLEEP_DETAIL = 3.0
+LOGIN_TIMEOUT = 180
+
+
+def resolve_city(name):
+    """城市名 → BOSS city code；认不出来返回 None。"""
+    name = (name or '').strip()
+    if not name or name in ('全国', '不限', '100010000'):
+        return '100010000'
+    if name.isdigit():
+        return name
+
+    try:
+        with open(CITY_DATA_PATH, encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+    zp = data.get('zpData', {})
+    cities = list(zp.get('hotCitySites', []))
+    for group in zp.get('siteGroup', []):
+        cities.extend(group.get('cityList', []))
+
+    for city in cities:
+        if city.get('name') == name:
+            return str(city.get('code'))
+    for city in cities:
+        if name in (city.get('name') or ''):
+            return str(city.get('code'))
+    return None
