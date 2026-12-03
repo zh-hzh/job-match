@@ -17,7 +17,9 @@ CITY = ('.job_position',)
 DEGREE = ('.job_academic',)
 WORK_WEEK = ('.job_week',)
 WORK_TIME = ('.job_time',)
-SKILLS = ('.job_good_list',)
+# 2026-12-03 修正：`.job_good_list` 实际是福利标签（免费三餐/下午茶等），不是技能标签。
+# 实习僧详情页没有独立技能区块，技能词只出现在 JD 正文里。
+WELFARE = ('.job_good_list',)
 DESCRIPTION = ('.job_detail',)
 REQUIREMENTS = ('.resume_content',)
 COMPANY = ('.com-name',)

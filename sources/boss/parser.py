@@ -29,6 +29,8 @@ def parse_list_job(job):
         'salary_raw': job.get('salaryDesc') or '',
         'experience_raw': job.get('jobExperience') or '',
         'degree_raw': job.get('jobDegree') or '',
+        'days_per_week_raw': job.get('daysPerWeekDesc') or '',
+        'intern_duration_raw': job.get('leastMonthDesc') or '',
         'industry': job.get('brandIndustry') or '',
         'company_stage': job.get('brandStageName') or '',
         'company_scale': job.get('brandScaleName') or '',
@@ -37,18 +39,20 @@ def parse_list_job(job):
         'location_raw': str(job.get('gps') or ''),
         'jd_text': '',
         'company_info': '',
-        'is_invalid': '',
-        'is_proxy_hire': '',
+        # 列表接口同样带这些字段，之前漏填导致 DWD 大部分岗位没有 HR
+        'is_invalid': '' if job.get('jobValidStatus') is None else (
+            '否' if job.get('jobValidStatus') == 1 else '是'),
+        'is_proxy_hire': tri_state(job.get('proxyJob')),
         'hr_active': '',
-        'hr_online': '',
-        'hr_title': '',
-        'hr_name': '',
-        'hr_company': '',
+        'hr_online': tri_state(job.get('bossOnline')),
+        'hr_title': job.get('bossTitle') or '',
+        'hr_name': job.get('bossName') or '',
+        'hr_company': job.get('brandName') or '',
     }
 
 
 def parse_detail(zp):
-    """详情接口的 zpData → ODS 字段（只填详情独有的部分）。"""
+    """详情接口的 zpData → ODS 字段（详情独有的 + jobInfo 里同名字段）。"""
     job_info = zp.get('jobInfo') or {}
     brand_info = zp.get('brandComInfo') or {}
     boss_info = zp.get('bossInfo') or {}
@@ -74,8 +78,27 @@ def parse_detail(zp):
         welfare = ' '.join(
             str(x).strip() for x in brand_info['labels'] if str(x).strip())
 
+    # 详情页同样带核心字段，按贴源原则一并落库（之前漏了，导致 ODS 详情行大面积为空）
+    latitude = job_info.get('latitude')
+    longitude = job_info.get('longitude')
+    location = ''
+    if latitude is not None and longitude is not None:
+        location = str({'longitude': longitude, 'latitude': latitude})
+
     return {
+        'title': job_info.get('jobName') or '',
+        'city_name': job_info.get('locationName') or '',
         'address': (job_info.get('address') or '').strip(),
+        'company': (brand_info.get('brandName')
+                    or boss_info.get('brandName') or ''),
+        'salary_raw': job_info.get('salaryDesc') or '',
+        'experience_raw': job_info.get('experienceName') or '',
+        'degree_raw': job_info.get('degreeName') or '',
+        'industry': brand_info.get('industryName') or '',
+        'company_stage': brand_info.get('stageName') or '',
+        'company_scale': brand_info.get('scaleName') or '',
+        'skills_raw': ' '.join(job_info.get('showSkills') or []),
+        'location_raw': location,
         'jd_text': jd,
         'company_info': company_info,
         'welfare_raw': welfare,

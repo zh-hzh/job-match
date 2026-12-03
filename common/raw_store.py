@@ -34,25 +34,18 @@ def save_raw(platform, batch_id, data_type, name, content, ext="html"):
 def log_request(*, batch_id, platform, data_type, keyword=None, city_param=None,
                 job_type_param=None, page_no=None, url=None, file_path=None,
                 content_hash=None, http_status=None, status="success",
-                candidate_count=None, fetched_count=0,
                 error_msg=None, fetched_at=None):
-    """写一行 ods_crawl_log，返回 id。
-
-    candidate_count:
-        list  = 本页解析出的候选岗位数；detail = None（不适用）
-    fetched_count:
-        list  = 本页实际发起详情请求的数量；detail = 1（发起即记 1，成功与否看 status）
-    """
+    """写一行 ods_crawl_log，返回 id。"""
     sql = """
         INSERT INTO ods_crawl_log
           (batch_id, platform, data_type, keyword, city_param, job_type_param,
            page_no, url, file_path, content_hash, http_status, status,
-           candidate_count, fetched_count, error_msg, fetched_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+           error_msg, fetched_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     """
     return insert_returning_id(sql, (
         batch_id, platform, data_type, keyword, city_param, job_type_param,
         page_no, url, file_path, content_hash, http_status, status,
-        candidate_count, fetched_count, error_msg,
+        error_msg,
         fetched_at or datetime.now().replace(microsecond=0),
     ))

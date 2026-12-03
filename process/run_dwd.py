@@ -1,0 +1,334 @@
+# -*- coding: utf-8 -*-
+"""DWD：把两张 ODS 岗位表合并、解析、写入 dwd_job，并生成当日快照。
+
+粒度：
+  dwd_job           一个 (platform, job_key) 一行，当前态
+  dwd_job_snapshot  一个 (snapshot_date, platform, job_key) 一行，每日快照
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date
+
+from common.db import execute, query
+
+
+# ------------------------------------------------------------
+# 解析规则
+# ------------------------------------------------------------
+
+def parse_salary(raw):
+    """返回 (salary_type, min, max)，单位保持原样。"""
+    if not raw:
+        return None, None, None
+    s = str(raw).replace(' ', '').replace('，', ',')
+    if '面议' in s:
+        return '面议', None, None
+
+    m = re.search(r'(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)K', s, re.I)
+    if m:
+        return '月', int(float(m.group(1)) * 1000), int(float(m.group(2)) * 1000)
+    m = re.search(r'(\d+(?:\.\d+)?)K', s, re.I)
+    if m:
+        v = int(float(m.group(1)) * 1000)
+        return '月', v, v
+
+    m = re.search(r'(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)(?:元)?/天', s)
+    if m:
+        return '日', int(float(m.group(1))), int(float(m.group(2)))
+    m = re.search(r'(\d+(?:\.\d+)?)(?:元)?/天', s)
+    if m:
+        v = int(float(m.group(1)))
+        return '日', v, v
+
+    m = re.search(r'(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)(?:元)?/时', s)
+    if m:
+        return '时', int(float(m.group(1))), int(float(m.group(2)))
+    m = re.search(r'(\d+(?:\.\d+)?)(?:元)?/时', s)
+    if m:
+        v = int(float(m.group(1)))
+        return '时', v, v
+
+    m = re.search(r'(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)(?:元)?/月', s)
+    if m:
+        return '月', int(float(m.group(1))), int(float(m.group(2)))
+    m = re.search(r'(\d+(?:\.\d+)?)(?:元)?/月', s)
+    if m:
+        v = int(float(m.group(1)))
+        return '月', v, v
+
+    return '其他', None, None
+
+
+def to_monthly(value, salary_type, days_per_week):
+    """把原单位薪资折算成月薪，用于跨平台比较。"""
+    if value is None:
+        return None
+    if salary_type == '月':
+        return int(value)
+    days = days_per_week or 5
+    if salary_type == '日':
+        return int(round(value * days * 52 / 12))
+    if salary_type == '时':
+        return int(round(value * 8 * days * 52 / 12))
+    return None
+
+
+def parse_exp(raw):
+    """经验原文 -> 年限下限。"""
+    if not raw:
+        return None
+    s = str(raw)
+    if any(k in s for k in ('不限', '在校', '应届')):
+        return 0.0
+    m = re.search(r'(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*年', s)
+    if m:
+        return float(m.group(1))
+    if re.search(r'\d+(?:\.\d+)?\s*年以内', s):
+        return 0.0
+    m = re.search(r'(\d+(?:\.\d+)?)\s*年以上', s)
+    if m:
+        return float(m.group(1))
+    if re.search(r'\d+(?:\.\d+)?\s*年以下', s):
+        return 0.0
+    return None
+
+
+def parse_days(raw):
+    if not raw:
+        return None
+    m = re.search(r'(\d+)', str(raw))
+    return int(m.group(1)) if m else None
+
+
+def parse_months(raw):
+    if not raw:
+        return None
+    m = re.search(r'(\d+)\s*个月', str(raw))
+    return int(m.group(1)) if m else None
+
+
+def parse_degree(raw):
+    if not raw:
+        return None
+    s = str(raw)
+    if '不限' in s:
+        return 0
+    if any(k in s for k in ('高中', '中专', '中技', '初中')):
+        return 0
+    if '大专' in s:
+        return 1
+    if '本科' in s:
+        return 2
+    if '硕士' in s:
+        return 3
+    if '博士' in s:
+        return 4
+    return None
+
+
+def parse_hr(name):
+    """返回 (hr_gender, hr_name_base)。"""
+    if not name:
+        return None, None
+    s = str(name).strip()
+    for suffix in ('女士', '先生', '小姐'):
+        if s.endswith(suffix):
+            gender = 'male' if suffix == '先生' else 'female'
+            return gender, s[: -len(suffix)]
+    return 'unknown', s
+
+
+def parse_company_size(raw):
+    """公司规模 -> 0未知 / 1小 / 2中 / 3大。"""
+    if not raw:
+        return 0
+    s = str(raw).replace(',', '')
+    m = re.search(r'(\d+)', s)
+    if not m:
+        return 0
+    n = int(m.group(1))
+    if n < 100:
+        return 1
+    if n < 1000:
+        return 2
+    return 3
+
+
+# ------------------------------------------------------------
+# 合并与构建
+# ------------------------------------------------------------
+
+def _build_row(platform, merged, first_seen, last_seen, last_crawl_log_id):
+    salary_type, salary_min, salary_max = parse_salary(merged.get('salary_raw'))
+    days = parse_days(merged.get('days_per_week_raw'))
+    months = parse_months(merged.get('intern_duration_raw'))
+    exp_min = parse_exp(merged.get('experience_raw'))
+    degree_level = parse_degree(merged.get('degree_raw'))
+    hr_gender, hr_name_base = parse_hr(merged.get('hr_name'))
+    company_size = parse_company_size(merged.get('company_scale'))
+
+    is_invalid = merged.get('is_invalid')
+    if is_invalid == '是':
+        is_active = 0
+    elif last_seen and (date.today() - last_seen).days > 7:
+        is_active = 0
+    else:
+        is_active = 1
+
+    return {
+        'platform': platform,
+        'job_key': merged['job_key'],
+        'url': merged.get('url'),
+        'title': merged.get('title'),
+        'company': merged.get('company'),
+        'city_name': merged.get('city_name'),
+        'job_type': merged.get('job_type_param'),
+        'salary_raw': merged.get('salary_raw'),
+        'salary_type': salary_type,
+        'salary_min': salary_min,
+        'salary_max': salary_max,
+        'salary_monthly_min': to_monthly(salary_min, salary_type, days),
+        'salary_monthly_max': to_monthly(salary_max, salary_type, days),
+        'exp_min_years': exp_min,
+        'days_per_week': days,
+        'intern_duration_months': months,
+        'degree_level': degree_level,
+        'skills_raw': merged.get('skills_raw'),
+        'jd_text': merged.get('jd_text'),
+        'hr_name': merged.get('hr_name'),
+        'hr_gender': hr_gender,
+        'hr_name_base': hr_name_base,
+        'hr_title': merged.get('hr_title'),
+        'hr_active': merged.get('hr_active'),
+        'company_size_level': company_size,
+        'is_proxy_hire': merged.get('is_proxy_hire'),
+        'deadline': merged.get('deadline'),
+        'first_seen_date': first_seen,
+        'last_seen_date': last_seen,
+        'is_active': is_active,
+        'address': merged.get('address'),
+        'last_crawl_log_id': last_crawl_log_id,
+    }
+
+
+def merge_platform(rows, platform):
+    groups = {}
+    for row in rows:
+        groups.setdefault(row['job_key'], []).append(row)
+
+    result = []
+    for job_key, group in groups.items():
+        group.sort(key=lambda r: (r.get('crawl_date') or date.min, r.get('id') or 0))
+        merged = {'platform': platform, 'job_key': job_key}
+        for row in group:
+            for key, value in row.items():
+                if key in ('id', 'crawl_log_id', 'crawl_date', 'platform', 'job_key'):
+                    continue
+                if value is not None and value != '':
+                    merged[key] = value
+        dates = [r['crawl_date'] for r in group if r.get('crawl_date')]
+        result.append(_build_row(
+            platform,
+            merged,
+            min(dates) if dates else None,
+            max(dates) if dates else None,
+            group[-1].get('crawl_log_id'),
+        ))
+    return result
+
+
+# ------------------------------------------------------------
+# 写库
+# ------------------------------------------------------------
+
+JOB_COLUMNS = [
+    'platform', 'job_key', 'url', 'title', 'company', 'city_name', 'job_type',
+    'salary_raw', 'salary_type', 'salary_min', 'salary_max',
+    'salary_monthly_min', 'salary_monthly_max',
+    'exp_min_years', 'days_per_week', 'intern_duration_months', 'degree_level',
+    'skills_raw', 'jd_text', 'hr_name', 'hr_gender', 'hr_name_base', 'hr_title',
+    'hr_active', 'company_size_level', 'is_proxy_hire', 'deadline',
+    'first_seen_date', 'last_seen_date', 'is_active', 'address',
+    'last_crawl_log_id',
+]
+
+JOB_SQL = f"""
+    INSERT INTO dwd_job ({', '.join(JOB_COLUMNS)})
+    VALUES ({', '.join(['%s'] * len(JOB_COLUMNS))})
+    ON DUPLICATE KEY UPDATE
+      {', '.join(f'{c} = VALUES({c})' for c in JOB_COLUMNS if c not in ('platform', 'job_key'))}
+"""
+
+SNAPSHOT_SQL = """
+    INSERT INTO dwd_job_snapshot (
+      snapshot_date, platform, job_key, title, company, city_name, job_type,
+      salary_type, salary_min, salary_max, salary_monthly_min, salary_monthly_max,
+      exp_min_years, days_per_week, intern_duration_months, degree_level,
+      company_size_level, is_active, is_new
+    )
+    SELECT
+      CURDATE(), platform, job_key, title, company, city_name, job_type,
+      salary_type, salary_min, salary_max, salary_monthly_min, salary_monthly_max,
+      exp_min_years, days_per_week, intern_duration_months, degree_level,
+      company_size_level, is_active,
+      CASE WHEN first_seen_date = CURDATE() THEN 1 ELSE 0 END
+    FROM dwd_job
+    WHERE is_active = 1
+    ON DUPLICATE KEY UPDATE
+      title = VALUES(title), company = VALUES(company), city_name = VALUES(city_name),
+      job_type = VALUES(job_type), salary_type = VALUES(salary_type),
+      salary_min = VALUES(salary_min), salary_max = VALUES(salary_max),
+      salary_monthly_min = VALUES(salary_monthly_min),
+      salary_monthly_max = VALUES(salary_monthly_max),
+      exp_min_years = VALUES(exp_min_years), days_per_week = VALUES(days_per_week),
+      intern_duration_months = VALUES(intern_duration_months),
+      degree_level = VALUES(degree_level),
+      company_size_level = VALUES(company_size_level),
+      is_active = VALUES(is_active), is_new = VALUES(is_new)
+"""
+
+
+SNAPSHOT_SYNC_SQL = """
+    UPDATE dwd_job_snapshot s
+    JOIN dwd_job j ON j.platform = s.platform AND j.job_key = s.job_key
+    SET s.is_active = j.is_active
+    WHERE s.snapshot_date = CURDATE() AND s.is_active <> j.is_active
+"""
+
+
+def upsert_job(row):
+    execute(JOB_SQL, tuple(row.get(c) for c in JOB_COLUMNS))
+
+
+def main():
+    boss = query(
+        "SELECT j.*, l.job_type_param FROM ods_boss_job j "
+        "LEFT JOIN ods_crawl_log l ON l.id = j.crawl_log_id "
+        "ORDER BY j.job_key, j.crawl_date, j.id"
+    )
+    shixiseng = query(
+        "SELECT j.*, l.job_type_param FROM ods_shixiseng_job j "
+        "LEFT JOIN ods_crawl_log l ON l.id = j.crawl_log_id "
+        "ORDER BY j.job_key, j.crawl_date, j.id"
+    )
+
+    total = 0
+    for platform, rows in (('boss', boss), ('shixiseng', shixiseng)):
+        for row in merge_platform(rows, platform):
+            upsert_job(row)
+            total += 1
+
+    execute(SNAPSHOT_SQL)
+    # 同日重跑时，已从活跃变为失效的岗位也要同步掉，避免快照残留旧状态
+    execute(SNAPSHOT_SYNC_SQL)
+
+    active = query("SELECT COUNT(*) AS c FROM dwd_job WHERE is_active = 1")[0]['c']
+    snap = query("SELECT COUNT(*) AS c FROM dwd_job_snapshot WHERE snapshot_date = CURDATE()")[0]['c']
+    print(f"dwd_job 写入 {total} 个岗位，活跃 {active} 个")
+    print(f"dwd_job_snapshot 今日 {snap} 行")
+
+
+if __name__ == '__main__':
+    main()

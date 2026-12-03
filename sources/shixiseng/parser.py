@@ -98,11 +98,11 @@ def parse_detail(html, job_id):
     location_raw = _text(soup, S.JOB_CITY)
     area, address = _split_location(location_raw)
 
-    skills_el = soup.select_one(S.SKILLS[0])
-    skills = ','.join(
+    welfare_el = soup.select_one(S.WELFARE[0])
+    welfare = ','.join(
         ' '.join(s.get_text(' ', strip=True).split())
-        for s in skills_el.select('span')
-    ) if skills_el else ''
+        for s in welfare_el.select('span')
+    ) if welfare_el else ''
 
     refresh_raw = _text(soup, S.REFRESH_TIME)
     row = {
@@ -117,28 +117,13 @@ def parse_detail(html, job_id):
         'days_per_week_raw': _text(soup, S.WORK_WEEK),
         'intern_duration_raw': _text(soup, S.WORK_TIME),
         'degree_raw': _text(soup, S.DEGREE),
-        'skills_raw': skills,
+        # 平台不提供技能标签，留空；技能只存在于 JD 正文
+        'skills_raw': '',
+        'welfare_raw': welfare,
         'jd_text': jd,
         'company_info': _text(soup, S.COMPANY_INTRO),
         'refresh_time': _parse_refresh(refresh_raw),
         'deadline': _parse_deadline(soup),
         'valid': bool(position and company),
-    }
-    row['raw'] = {
-        'link': row['url'],
-        '职位': position,
-        '城市': city,
-        '区域': area,
-        '地址': address,
-        '公司': company,
-        '薪资': row['salary_raw'],
-        '每周天数': row['days_per_week_raw'],
-        '实习时长': row['intern_duration_raw'],
-        '学历': row['degree_raw'],
-        '技能标签': skills,
-        '岗位要求和职责': jd,
-        '公司信息': row['company_info'],
-        '刷新时间': refresh_raw,
-        '截止日期': str(row['deadline']) if row['deadline'] else '',
     }
     return row

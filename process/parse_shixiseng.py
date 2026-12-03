@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """实习僧 ODS 解析：读原文 → 写 ods_shixiseng_job。"""
 
-import json
 import os
 from datetime import date
 
@@ -13,16 +12,17 @@ PARSER_VERSION = 'v1'
 
 INSERT_SQL = """
     INSERT INTO ods_shixiseng_job
-      (crawl_log_id, batch_id, platform, job_key, url, raw_file, raw_json,
+      (crawl_log_id, batch_id, platform, job_key, url, raw_file,
        content_hash, parser_version, crawl_date,
        title, city_name, area, address, company, salary_raw,
        days_per_week_raw, intern_duration_raw, degree_raw, skills_raw,
+       welfare_raw,
        jd_text, company_info, refresh_time, deadline)
     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+            %s, %s, %s, %s)
     ON DUPLICATE KEY UPDATE
       raw_file = VALUES(raw_file),
-      raw_json = VALUES(raw_json),
       content_hash = VALUES(content_hash),
       parser_version = VALUES(parser_version),
       title = VALUES(title),
@@ -35,6 +35,7 @@ INSERT_SQL = """
       intern_duration_raw = VALUES(intern_duration_raw),
       degree_raw = VALUES(degree_raw),
       skills_raw = VALUES(skills_raw),
+      welfare_raw = VALUES(welfare_raw),
       jd_text = VALUES(jd_text),
       company_info = VALUES(company_info),
       refresh_time = VALUES(refresh_time),
@@ -79,11 +80,11 @@ def parse_batch(batch_id):
         execute(INSERT_SQL, (
             log['id'], log['batch_id'], 'shixiseng', row['job_key'],
             row['url'], log['file_path'],
-            json.dumps(row['raw'], ensure_ascii=False),
             log['content_hash'], PARSER_VERSION, crawl_date,
             row['title'], row['city_name'], row['area'], row['address'],
             row['company'], row['salary_raw'], row['days_per_week_raw'],
             row['intern_duration_raw'], row['degree_raw'], row['skills_raw'],
+            row['welfare_raw'],
             row['jd_text'], row['company_info'], row['refresh_time'],
             row['deadline'],
         ))

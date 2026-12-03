@@ -118,7 +118,7 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None,
             log_request(
                 batch_id=batch_id, platform='boss', data_type='list',
                 keyword=keyword, city_param=city, job_type_param=job_type, page_no=page_no, url=url,
-                status='failed', candidate_count=0, fetched_count=0,
+                status='failed',
                 error_msg='列表接口无响应',
             )
             break
@@ -147,8 +147,6 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None,
             keyword=keyword, city_param=city, job_type_param=job_type, page_no=page_no, url=url,
             file_path=rel, content_hash=md5, http_status=200,
             status='success' if job_list else 'empty',
-            candidate_count=len(job_list),
-            fetched_count=len(new_jobs) if with_detail else 0,
         )
         stats['list_pages'] += 1
         print('  · 第 %d 页：%d 条候选，计划抓 %d 条'
@@ -178,7 +176,7 @@ def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
             log_request(
                 batch_id=batch_id, platform='boss', data_type='detail',
                 keyword=keyword, city_param=city, job_type_param=job_type, url=url,
-                status='failed', candidate_count=None, fetched_count=1,
+                status='failed',
                 error_msg='详情页取不到 securityId/job_id',
             )
             stats['detail_failed'] += 1
@@ -196,7 +194,7 @@ def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
             log_request(
                 batch_id=batch_id, platform='boss', data_type='detail',
                 keyword=keyword, city_param=city, job_type_param=job_type, url=url,
-                status='failed', candidate_count=None, fetched_count=1,
+                status='failed',
                 error_msg='详情接口无响应',
             )
             stats['detail_failed'] += 1
@@ -209,7 +207,7 @@ def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
             batch_id=batch_id, platform='boss', data_type='detail',
             keyword=keyword, city_param=city, job_type_param=job_type, url=url,
             file_path=rel, content_hash=md5, http_status=200,
-            status='success', candidate_count=None, fetched_count=1,
+            status='success',
         )
         stats['detail_success'] += 1
         stats['jobs'] += 1
@@ -222,7 +220,7 @@ def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
         log_request(
             batch_id=batch_id, platform='boss', data_type='detail',
             keyword=keyword, city_param=city, job_type_param=job_type, url=url,
-            status='failed', candidate_count=None, fetched_count=1,
+            status='failed',
             error_msg=str(exc)[:255],
         )
         stats['detail_failed'] += 1

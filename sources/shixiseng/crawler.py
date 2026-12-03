@@ -76,7 +76,7 @@ def crawl(keyword, city, limit, batch_id=None, job_type=None):
                 batch_id=batch_id, platform='shixiseng', data_type='list',
                 keyword=keyword, city_param=city, job_type_param=job_type, page_no=page, url=url,
                 http_status=http_status, status='failed',
-                candidate_count=0, fetched_count=0, error_msg=error,
+                error_msg=error,
             )
             break
 
@@ -92,7 +92,6 @@ def crawl(keyword, city, limit, batch_id=None, job_type=None):
             keyword=keyword, city_param=city, job_type_param=job_type, page_no=page, url=url,
             file_path=rel, content_hash=md5, http_status=http_status,
             status='success' if ids else 'empty',
-            candidate_count=len(ids), fetched_count=len(page_ids),
         )
         stats['list_pages'] += 1
         print('  · 第 %d 页：%d 条候选，计划抓 %d 条'
@@ -112,7 +111,6 @@ def crawl(keyword, city, limit, batch_id=None, job_type=None):
                     batch_id=batch_id, platform='shixiseng', data_type='detail',
                     keyword=keyword, city_param=city, job_type_param=job_type, url=detail_url,
                     http_status=detail_status, status='failed',
-                    candidate_count=None, fetched_count=1,
                     error_msg=detail_error,
                 )
                 stats['detail_failed'] += 1
@@ -126,7 +124,7 @@ def crawl(keyword, city, limit, batch_id=None, job_type=None):
                     batch_id=batch_id, platform='shixiseng', data_type='detail',
                     keyword=keyword, city_param=city, job_type_param=job_type, url=detail_url,
                     file_path=rel, content_hash=md5, http_status=detail_status,
-                    status='empty', candidate_count=None, fetched_count=1,
+                    status='empty',
                     error_msg='岗位已失效',
                 )
                 stats['detail_empty'] += 1
@@ -136,7 +134,7 @@ def crawl(keyword, city, limit, batch_id=None, job_type=None):
                     batch_id=batch_id, platform='shixiseng', data_type='detail',
                     keyword=keyword, city_param=city, job_type_param=job_type, url=detail_url,
                     file_path=rel, content_hash=md5, http_status=detail_status,
-                    status='success', candidate_count=None, fetched_count=1,
+                    status='success',
                 )
                 stats['detail_success'] += 1
                 stats['jobs'] += 1
