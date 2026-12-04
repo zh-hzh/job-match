@@ -16,7 +16,7 @@ INSERT_SQL = """
       (crawl_log_id, batch_id, platform, job_key, url, raw_file,
        content_hash, parser_version, crawl_date,
        title, city_name, area, business_area, address, company,
-       salary_raw, experience_raw, degree_raw,
+       salary_raw, experience_raw, degree_raw, job_type_raw,
        days_per_week_raw, intern_duration_raw,
        industry, company_stage, company_scale,
        skills_raw, welfare_raw, location_raw,
@@ -26,7 +26,7 @@ INSERT_SQL = """
     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-            %s, %s, %s, %s, %s)
+            %s, %s, %s, %s, %s, %s)
     ON DUPLICATE KEY UPDATE
       raw_file = VALUES(raw_file),
       content_hash = VALUES(content_hash),
@@ -40,6 +40,7 @@ INSERT_SQL = """
       salary_raw = VALUES(salary_raw),
       experience_raw = VALUES(experience_raw),
       degree_raw = VALUES(degree_raw),
+      job_type_raw = VALUES(job_type_raw),
       days_per_week_raw = VALUES(days_per_week_raw),
       intern_duration_raw = VALUES(intern_duration_raw),
       industry = VALUES(industry),
@@ -69,6 +70,7 @@ def _insert(row, log, crawl_date):
         row.get('business_area', ''), row.get('address', ''),
         row.get('company', ''), row.get('salary_raw', ''),
         row.get('experience_raw', ''), row.get('degree_raw', ''),
+        row.get('job_type_raw', ''),
         row.get('days_per_week_raw', ''), row.get('intern_duration_raw', ''),
         row.get('industry', ''), row.get('company_stage', ''),
         row.get('company_scale', ''), row.get('skills_raw', ''),

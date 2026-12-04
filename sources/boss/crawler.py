@@ -21,6 +21,17 @@ def _safe_name(value):
     return re.sub(r'[\\/:*?"<>|\s]+', '_', value or '').strip('_') or 'all'
 
 
+def _is_intern_job(job):
+    """按 BOSS jobType 判断是否实习：4 实习，0 社招，5 校招需结合标题。"""
+    code = job.get('jobType')
+    title = job.get('jobName') or ''
+    if code == 4:
+        return True
+    if code == 0:
+        return False
+    return '实习' in title or 'intern' in title.lower()
+
+
 def _need_login(page):
     try:
         url = (page.url or '').lower()
@@ -133,6 +144,9 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None,
         for job in job_list:
             job_key = job.get('encryptJobId')
             if not job_key or job_key in seen:
+                continue
+            # 目标为实习时，列表里的社招岗只保留原文和 ODS 列表行，不进入详情队列
+            if job_type == '实习' and not _is_intern_job(job):
                 continue
             seen.add(job_key)
             new_jobs.append({

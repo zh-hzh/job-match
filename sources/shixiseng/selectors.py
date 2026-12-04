@@ -17,9 +17,9 @@ CITY = ('.job_position',)
 DEGREE = ('.job_academic',)
 WORK_WEEK = ('.job_week',)
 WORK_TIME = ('.job_time',)
-# 2026-12-03 修正：`.job_good_list` 实际是福利标签（免费三餐/下午茶等），不是技能标签。
-# 实习僧详情页没有独立技能区块，技能词只出现在 JD 正文里。
-WELFARE = ('.job_good_list',)
+# 2026-12-04 修正：`.job_good_list` 是平台唯一的标签区，技能/福利/岗位方向混在一起，
+# 平台没有类型标记，因此 ODS 只按「标签原文」整体存储，不拆技能和福利。
+TAGS = ('.job_good_list',)
 DESCRIPTION = ('.job_detail',)
 REQUIREMENTS = ('.resume_content',)
 COMPANY = ('.com-name',)

@@ -12,6 +12,7 @@ import re
 from datetime import date
 
 from common.db import execute, query
+from common.skills import extract_skills
 
 
 # ------------------------------------------------------------
@@ -156,6 +157,41 @@ def parse_company_size(raw):
     return 3
 
 
+# BOSS 平台 jobType 原值（不是我方编号，ODS 必须原样存储）
+BOSS_JOB_TYPE_FULLTIME = '0'
+BOSS_JOB_TYPE_INTERN = '4'
+BOSS_JOB_TYPE_CAMPUS = '5'
+
+
+def infer_job_type(platform, title, param=None, raw=None):
+    """岗位类型口径：平台 jobType 优先，其次标题，最后采集参数/平台兜底。
+
+    BOSS 的 jobType 实测含义：
+      0 = 社招全职；4 = 实习；5 = 校招/应届（可能含实习，也可能含校招全职）。
+    所以 5 不能直接判实习，仍需结合标题。
+    """
+    if raw not in (None, ''):
+        code = str(raw).strip()
+        if code == BOSS_JOB_TYPE_INTERN:
+            return '实习'
+        if code == BOSS_JOB_TYPE_FULLTIME:
+            return '全职'
+        if code == BOSS_JOB_TYPE_CAMPUS and not (title and (
+                '实习' in str(title) or 'intern' in str(title).lower())):
+            return '全职'
+    if title and ('实习' in str(title) or 'intern' in str(title).lower()):
+        return '实习'
+    if param:
+        return param
+    if platform == 'shixiseng':
+        return '实习'
+    return '全职'
+
+
+# 实习僧没有平台技能标签，DWD 从 JD 正文里按技能词典提取；BOSS 直接用平台 skills/showSkills。
+# 词典统一放在 common/skills.py，DWD 和后续 ADS 共用。
+
+
 # ------------------------------------------------------------
 # 合并与构建
 # ------------------------------------------------------------
@@ -177,6 +213,11 @@ def _build_row(platform, merged, first_seen, last_seen, last_crawl_log_id):
     else:
         is_active = 1
 
+    # BOSS 用平台给的技能标签；实习僧没有技能标签，从 JD 正文提取
+    skills = merged.get('skills_raw')
+    if platform == 'shixiseng':
+        skills = ','.join(extract_skills(merged.get('jd_text'))) or None
+
     return {
         'platform': platform,
         'job_key': merged['job_key'],
@@ -184,7 +225,9 @@ def _build_row(platform, merged, first_seen, last_seen, last_crawl_log_id):
         'title': merged.get('title'),
         'company': merged.get('company'),
         'city_name': merged.get('city_name'),
-        'job_type': merged.get('job_type_param'),
+        'job_type': infer_job_type(
+            platform, merged.get('title'),
+            merged.get('job_type_param'), merged.get('job_type_raw')),
         'salary_raw': merged.get('salary_raw'),
         'salary_type': salary_type,
         'salary_min': salary_min,
@@ -195,7 +238,7 @@ def _build_row(platform, merged, first_seen, last_seen, last_crawl_log_id):
         'days_per_week': days,
         'intern_duration_months': months,
         'degree_level': degree_level,
-        'skills_raw': merged.get('skills_raw'),
+        'skills_raw': skills,
         'jd_text': merged.get('jd_text'),
         'hr_name': merged.get('hr_name'),
         'hr_gender': hr_gender,

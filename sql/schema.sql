@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS ods_crawl_log (
 -- 2. BOSS 岗位贴源表
 --    只存 BOSS 真实提供的字段，不掺实习僧字段，不拆分薪资/经验。
 --    一个岗位一次观测一行：列表摘要、详情补全各一行，等 DWD 合并。
+--    列表行有 area/商圈/实习天数，没有 address/JD；详情行有 address/JD，没有 area/商圈。
+--    单看 ODS 会出现「同一岗位一行有、一行没有」，这是接口差异，不是漏写；按岗位看请用 DWD。
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS ods_boss_job (
   id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
@@ -56,36 +58,37 @@ CREATE TABLE IF NOT EXISTS ods_boss_job (
   -- 岗位基本信息
   title           VARCHAR(255)    NULL COMMENT '职位名称',
   city_name       VARCHAR(64)     NULL COMMENT '城市',
-  area            VARCHAR(64)     NULL COMMENT '区县',
-  business_area   VARCHAR(128)    NULL COMMENT '商圈',
-  address         VARCHAR(512)    NULL COMMENT '详细地址',
+  area            VARCHAR(64)     NULL COMMENT '区县（仅列表接口 areaDistrict）',
+  business_area   VARCHAR(128)    NULL COMMENT '商圈（仅列表接口 businessDistrict）',
+  address         VARCHAR(512)    NULL COMMENT '详细地址（仅详情接口 jobInfo.address）',
   company         VARCHAR(255)    NULL COMMENT '公司名',
   -- 薪资 / 经验 / 学历
   salary_raw      VARCHAR(64)     NULL COMMENT '薪资原文，如 15-16K',
   experience_raw  VARCHAR(64)     NULL COMMENT '经验原文，如 1年以内',
   degree_raw      VARCHAR(32)     NULL COMMENT '学历原文，如 本科',
+  job_type_raw    VARCHAR(16)     NULL COMMENT '平台岗位类型原始值 jobType（0社招，4实习，5校招/应届；校招需结合标题判断是否实习）',
   -- 实习条件（BOSS 列表 daysPerWeekDesc / leastMonthDesc）
-  days_per_week_raw   VARCHAR(32) NULL COMMENT '每周天数原文，如 5天/周',
-  intern_duration_raw VARCHAR(32) NULL COMMENT '实习时长原文，如 3个月',
+  days_per_week_raw   VARCHAR(32) NULL COMMENT '每周天数原文，如 5天/周（仅列表接口 daysPerWeekDesc）',
+  intern_duration_raw VARCHAR(32) NULL COMMENT '实习时长原文，如 3个月（仅列表接口 leastMonthDesc）',
   -- 公司画像
   industry        VARCHAR(128)    NULL COMMENT '领域',
   company_stage   VARCHAR(64)     NULL COMMENT '融资阶段/性质',
   company_scale   VARCHAR(32)     NULL COMMENT '公司规模',
   -- 标签与正文
-  skills_raw      TEXT            NULL COMMENT '技能标签，空格分隔',
-  welfare_raw     TEXT            NULL COMMENT '福利标签',
-  location_raw    VARCHAR(255)    NULL COMMENT 'GPS坐标字符串',
-  jd_text         MEDIUMTEXT      NULL COMMENT '岗位职责和要求全文',
-  company_info    TEXT            NULL COMMENT '公司介绍',
+  skills_raw      TEXT            NULL COMMENT '技能标签，空格分隔（列表 skills / 详情 showSkills）',
+  welfare_raw     TEXT            NULL COMMENT '福利标签（列表 welfareList / 详情 brandComInfo.labels）',
+  location_raw    VARCHAR(255)    NULL COMMENT 'GPS坐标字符串（列表 gps / 详情经纬度）',
+  jd_text         MEDIUMTEXT      NULL COMMENT '岗位职责和要求全文（仅详情接口 postDescription）',
+  company_info    TEXT            NULL COMMENT '公司介绍（仅详情接口 brandComInfo）',
   -- 状态
-  is_invalid      VARCHAR(8)      NULL COMMENT '是否已失效：是/否',
-  is_proxy_hire   VARCHAR(8)      NULL COMMENT '是否代招：是/否',
+  is_invalid      VARCHAR(8)      NULL COMMENT '是否已失效：是/否（列表 jobValidStatus / 详情 invalidStatus）',
+  is_proxy_hire   VARCHAR(8)      NULL COMMENT '是否代招：是/否（列表 proxyJob / 详情 proxyJob）',
   -- HR 信息
-  hr_active       VARCHAR(32)     NULL COMMENT 'HR活跃度',
-  hr_online       VARCHAR(8)      NULL COMMENT 'HR是否在线：是/否',
-  hr_title        VARCHAR(64)     NULL COMMENT 'HR职位',
-  hr_name         VARCHAR(64)     NULL COMMENT 'HR姓名，如 李女士',
-  hr_company      VARCHAR(255)    NULL COMMENT 'HR所属公司，可识别代招/猎头',
+  hr_active       VARCHAR(32)     NULL COMMENT 'HR活跃度（仅详情接口 bossInfo.activeTimeDesc）',
+  hr_online       VARCHAR(8)      NULL COMMENT 'HR是否在线：是/否（列表 bossOnline / 详情 bossInfo.bossOnline）',
+  hr_title        VARCHAR(64)     NULL COMMENT 'HR职位（列表 bossTitle / 详情 bossInfo.title）',
+  hr_name         VARCHAR(64)     NULL COMMENT 'HR姓名，如 李女士（列表 bossName / 详情 bossInfo.name）',
+  hr_company      VARCHAR(255)    NULL COMMENT 'HR所属公司（列表 brandName / 详情 bossInfo.brandName）',
   PRIMARY KEY (id),
   KEY idx_crawl_log (crawl_log_id),
   KEY idx_platform_job (platform, job_key),
@@ -113,8 +116,7 @@ CREATE TABLE IF NOT EXISTS ods_shixiseng_job (
   -- 岗位基本信息
   title               VARCHAR(255)    NULL COMMENT '职位名称',
   city_name           VARCHAR(64)     NULL COMMENT '城市',
-  area                VARCHAR(64)     NULL COMMENT '区县（修复 .job_city 解析后写入）',
-  address             VARCHAR(512)    NULL COMMENT '详细地址（修复 .job_city 解析后写入）',
+  address             VARCHAR(512)    NULL COMMENT '详细地址（详情接口 .job_city 原文，不拆区县）',
   company             VARCHAR(255)    NULL COMMENT '公司名',
   -- 薪资 / 实习要求 / 学历
   salary_raw          VARCHAR(64)     NULL COMMENT '薪资原文，如 100-120/天',
@@ -122,8 +124,7 @@ CREATE TABLE IF NOT EXISTS ods_shixiseng_job (
   intern_duration_raw VARCHAR(32)     NULL COMMENT '实习时长原文，如 实习6个月',
   degree_raw          VARCHAR(32)     NULL COMMENT '学历原文',
   -- 标签与正文
-  skills_raw          TEXT            NULL COMMENT '技能标签，逗号分隔（平台无技能区块，通常为空）',
-  welfare_raw         TEXT            NULL COMMENT '福利标签，逗号分隔',
+  tags_raw            TEXT            NULL COMMENT '标签原文，逗号分隔（技能/福利/方向混合，平台无类型标记）',
   jd_text             MEDIUMTEXT      NULL COMMENT '岗位职责和要求全文',
   company_info        TEXT            NULL COMMENT '公司介绍',
   -- 时间
@@ -209,11 +210,11 @@ CREATE TABLE IF NOT EXISTS dwd_job (
   degree_level        TINYINT      NULL COMMENT '0不限 1大专 2本科 3硕士 4博士',
   skills_raw          TEXT         NULL COMMENT '技能标签原文',
   jd_text             MEDIUMTEXT   NULL COMMENT 'JD全文',
-  hr_name             VARCHAR(64)  NULL COMMENT 'HR姓名原文',
-  hr_gender           VARCHAR(8)   NULL COMMENT 'female/male/unknown',
-  hr_name_base        VARCHAR(32)  NULL COMMENT '去掉女士/先生后的姓名',
-  hr_title            VARCHAR(64)  NULL COMMENT 'HR职位',
-  hr_active           VARCHAR(32)  NULL COMMENT 'HR活跃度',
+  hr_name             VARCHAR(64)  NULL COMMENT 'HR姓名原文（仅 BOSS；实习僧为 NULL）',
+  hr_gender           VARCHAR(8)   NULL COMMENT 'female/male/unknown（仅 BOSS；实习僧为 NULL）',
+  hr_name_base        VARCHAR(32)  NULL COMMENT '去掉女士/先生后的姓名（仅 BOSS；实习僧为 NULL）',
+  hr_title            VARCHAR(64)  NULL COMMENT 'HR职位（仅 BOSS；实习僧为 NULL）',
+  hr_active           VARCHAR(32)  NULL COMMENT 'HR活跃度（仅 BOSS；实习僧为 NULL）',
   company_size_level  TINYINT      NULL COMMENT '0未知 1小 2中 3大',
   is_proxy_hire       VARCHAR(8)   NULL COMMENT '是否代招',
   deadline            DATE         NULL COMMENT '实习截止日期',
@@ -239,7 +240,7 @@ CREATE TABLE IF NOT EXISTS dwd_job (
 --    每天从 dwd_job 的活跃岗位复制分析字段，不存 JD/技能/地址。
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS dwd_job_snapshot (
-  id                      BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  id                      BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY COMMENT '技术主键',
   snapshot_date           DATE         NOT NULL COMMENT '快照日期',
   platform                VARCHAR(16)  NOT NULL COMMENT '来源平台 boss/shixiseng',
   job_key                 VARCHAR(128) NOT NULL COMMENT '平台岗位ID',

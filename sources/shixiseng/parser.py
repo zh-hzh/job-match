@@ -46,18 +46,9 @@ def _clean_location(text):
     return text.strip()
 
 
-def _split_location(location_raw):
-    """`天津市/天津市/南开区 格调大厦608` → (area, address)。"""
-    address = _clean_location(location_raw)
-    if not address:
-        return '', ''
-    parts = address.split('/')
-    if len(parts) >= 3:
-        area = parts[2].split(' ')[0]
-    else:
-        m = re.search(r'([\u4e00-\u9fa5]{2,8}区)', address)
-        area = re.sub(r'^.*?市', '', m.group(1)) if m else ''
-    return area, address
+def _clean_address(location_raw):
+    """`工作地点：天津市/天津市/南开区 格调大厦608` → 完整地址原文，不拆区县。"""
+    return _clean_location(location_raw)
 
 
 def _parse_refresh(text):
@@ -96,13 +87,13 @@ def parse_detail(html, job_id):
 
     city = _text(soup, S.CITY)
     location_raw = _text(soup, S.JOB_CITY)
-    area, address = _split_location(location_raw)
+    address = _clean_address(location_raw)
 
-    welfare_el = soup.select_one(S.WELFARE[0])
-    welfare = ','.join(
+    tags_el = soup.select_one(S.TAGS[0])
+    tags = ','.join(
         ' '.join(s.get_text(' ', strip=True).split())
-        for s in welfare_el.select('span')
-    ) if welfare_el else ''
+        for s in tags_el.select('span')
+    ) if tags_el else ''
 
     refresh_raw = _text(soup, S.REFRESH_TIME)
     row = {
@@ -110,16 +101,14 @@ def parse_detail(html, job_id):
         'url': 'https://www.shixiseng.com/intern/%s' % job_id,
         'title': position,
         'city_name': city,
-        'area': area,
         'address': address,
         'company': company,
         'salary_raw': _text(soup, S.SALARY),
         'days_per_week_raw': _text(soup, S.WORK_WEEK),
         'intern_duration_raw': _text(soup, S.WORK_TIME),
         'degree_raw': _text(soup, S.DEGREE),
-        # 平台不提供技能标签，留空；技能只存在于 JD 正文
-        'skills_raw': '',
-        'welfare_raw': welfare,
+        # 平台只有一个混合标签区（技能/福利/方向），原样存入 tags_raw
+        'tags_raw': tags,
         'jd_text': jd,
         'company_info': _text(soup, S.COMPANY_INTRO),
         'refresh_time': _parse_refresh(refresh_raw),
