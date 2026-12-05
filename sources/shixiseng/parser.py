@@ -74,6 +74,15 @@ def _parse_deadline(soup):
     return None
 
 
+def _parse_company_scale(html):
+    """从 Nuxt SSR 数据里取公司规模，只认带「人」的值。"""
+    for value in re.findall(S.COMPANY_SCALE_RE, html or ''):
+        value = value.strip()
+        if '人' in value:
+            return value
+    return ''
+
+
 def parse_detail(html, job_id):
     """详情页 → ODS 字段 dict（英文键）。"""
     soup = BeautifulSoup(html or '', 'lxml')
@@ -103,6 +112,7 @@ def parse_detail(html, job_id):
         'city_name': city,
         'address': address,
         'company': company,
+        'company_scale_raw': _parse_company_scale(html),
         'salary_raw': _text(soup, S.SALARY),
         'days_per_week_raw': _text(soup, S.WORK_WEEK),
         'intern_duration_raw': _text(soup, S.WORK_TIME),

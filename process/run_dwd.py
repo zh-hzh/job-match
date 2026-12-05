@@ -12,7 +12,6 @@ import re
 from datetime import date
 
 from common.db import execute, query
-from common.skills import extract_skills
 
 
 # ------------------------------------------------------------
@@ -161,14 +160,16 @@ def parse_company_size(raw):
 BOSS_JOB_TYPE_FULLTIME = '0'
 BOSS_JOB_TYPE_INTERN = '4'
 BOSS_JOB_TYPE_CAMPUS = '5'
+BOSS_JOB_TYPE_PARTTIME = '6'
 
 
 def infer_job_type(platform, title, param=None, raw=None):
     """岗位类型口径：平台 jobType 优先，其次标题，最后采集参数/平台兜底。
 
     BOSS 的 jobType 实测含义：
-      0 = 社招全职；4 = 实习；5 = 校招/应届（可能含实习，也可能含校招全职）。
-    所以 5 不能直接判实习，仍需结合标题。
+      0 = 社招全职；4 = 实习；5 = 校招/应届（可能含实习，也可能含校招全职）；
+      6 = 兼职/日结（样本为数据采集、标注、全栈兼职等），不能算实习。
+    所以 5 不能直接判实习，仍需结合标题；6 直接判兼职，不再回退到采集参数。
     """
     if raw not in (None, ''):
         code = str(raw).strip()
@@ -176,6 +177,8 @@ def infer_job_type(platform, title, param=None, raw=None):
             return '实习'
         if code == BOSS_JOB_TYPE_FULLTIME:
             return '全职'
+        if code == BOSS_JOB_TYPE_PARTTIME:
+            return '兼职'
         if code == BOSS_JOB_TYPE_CAMPUS and not (title and (
                 '实习' in str(title) or 'intern' in str(title).lower())):
             return '全职'
@@ -203,7 +206,8 @@ def _build_row(platform, merged, first_seen, last_seen, last_crawl_log_id):
     exp_min = parse_exp(merged.get('experience_raw'))
     degree_level = parse_degree(merged.get('degree_raw'))
     hr_gender, hr_name_base = parse_hr(merged.get('hr_name'))
-    company_size = parse_company_size(merged.get('company_scale'))
+    company_size = parse_company_size(
+        merged.get('company_scale_raw') or merged.get('company_scale'))
 
     is_invalid = merged.get('is_invalid')
     if is_invalid == '是':
@@ -213,10 +217,9 @@ def _build_row(platform, merged, first_seen, last_seen, last_crawl_log_id):
     else:
         is_active = 1
 
-    # BOSS 用平台给的技能标签；实习僧没有技能标签，从 JD 正文提取
+    # 技能：DWD 只保留平台原始标签；实习僧没有技能标签，为 None。
+    # JD 抽取放到 ADS，只对通过筛选的候选做，避免给不投的岗位生成派生字段。
     skills = merged.get('skills_raw')
-    if platform == 'shixiseng':
-        skills = ','.join(extract_skills(merged.get('jd_text'))) or None
 
     return {
         'platform': platform,

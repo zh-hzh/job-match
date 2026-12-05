@@ -98,7 +98,8 @@ CREATE TABLE IF NOT EXISTS ods_boss_job (
 
 -- ------------------------------------------------------------
 -- 3. 实习僧岗位贴源表
---    只存实习僧真实提供的字段；没有 HR、领域、规模等列。
+--    只存实习僧真实提供的字段；没有 HR、领域等列。
+--    公司规模原文存 company_scale_raw，来自 Nuxt SSR 的 scale 字段。
 --    「经验」拆成每周天数和实习时长两列原样存，合并在 DWD。
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS ods_shixiseng_job (
@@ -118,6 +119,7 @@ CREATE TABLE IF NOT EXISTS ods_shixiseng_job (
   city_name           VARCHAR(64)     NULL COMMENT '城市',
   address             VARCHAR(512)    NULL COMMENT '详细地址（详情接口 .job_city 原文，不拆区县）',
   company             VARCHAR(255)    NULL COMMENT '公司名',
+  company_scale_raw   VARCHAR(32)     NULL COMMENT '公司规模原文，如 2000人以上',
   -- 薪资 / 实习要求 / 学历
   salary_raw          VARCHAR(64)     NULL COMMENT '薪资原文，如 100-120/天',
   days_per_week_raw   VARCHAR(32)     NULL COMMENT '每周天数原文，如 5天／周',
@@ -181,7 +183,8 @@ INSERT INTO dim_city (city_name, province, tier) VALUES
   ('徐州','江苏',1), ('苏州','江苏',1), ('南京','江苏',1), ('上海','上海',1),
   ('无锡','江苏',2), ('常州','江苏',2), ('南通','江苏',2), ('扬州','江苏',2),
   ('镇江','江苏',2), ('泰州','江苏',2), ('盐城','江苏',2), ('淮安','江苏',2),
-  ('连云港','江苏',2), ('宿迁','江苏',2), ('杭州','浙江',2)
+  ('连云港','江苏',2), ('宿迁','江苏',2), ('杭州','浙江',2),
+  ('全国','全国',2)
 ON DUPLICATE KEY UPDATE province = VALUES(province), tier = VALUES(tier);
 
 -- ------------------------------------------------------------
@@ -197,7 +200,7 @@ CREATE TABLE IF NOT EXISTS dwd_job (
   title               VARCHAR(255) NULL COMMENT '岗位标题',
   company             VARCHAR(255) NULL COMMENT '公司名',
   city_name           VARCHAR(64)  NULL COMMENT '城市',
-  job_type            VARCHAR(16)  NULL COMMENT '实习/全职',
+  job_type            VARCHAR(16)  NULL COMMENT '实习/全职/兼职',
   salary_raw          VARCHAR(64)  NULL COMMENT '薪资原文',
   salary_type         VARCHAR(16)  NULL COMMENT '月/日/时/面议',
   salary_min          INT          NULL COMMENT '原单位下限',
@@ -247,7 +250,7 @@ CREATE TABLE IF NOT EXISTS dwd_job_snapshot (
   title                   VARCHAR(255) NULL COMMENT '岗位标题',
   company                 VARCHAR(255) NULL COMMENT '公司名',
   city_name               VARCHAR(64)  NULL COMMENT '城市',
-  job_type                VARCHAR(16)  NULL COMMENT '实习/全职',
+  job_type                VARCHAR(16)  NULL COMMENT '实习/全职/兼职',
   salary_type             VARCHAR(16)  NULL COMMENT '月/日/时/面议',
   salary_min              INT          NULL COMMENT '原单位下限',
   salary_max              INT          NULL COMMENT '原单位上限',
@@ -263,3 +266,90 @@ CREATE TABLE IF NOT EXISTS dwd_job_snapshot (
   UNIQUE KEY uk_snapshot (snapshot_date, platform, job_key),
   KEY idx_snapshot_date (snapshot_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='DWD岗位每日快照';
+
+-- ------------------------------------------------------------
+-- 8. ADS：岗位筛选评估结果
+--    粒度：一个 (run_id, platform, job_key) 一行。
+--    run_id 标识一次评估运行；同一天重跑也追加，不覆盖历史。
+--    保留通过和拒绝记录，便于复盘误杀和调整规则。
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS ads_job_eval (
+  id                      BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY COMMENT '技术主键',
+  run_id                  VARCHAR(32)  NOT NULL COMMENT 'ADS评估运行ID，格式 YYYYMMDD_HHMMSS_随机4位',
+  batch_date              DATE         NOT NULL COMMENT '评估批次日期',
+  platform                VARCHAR(16)  NOT NULL COMMENT '来源平台 boss/shixiseng',
+  job_key                 VARCHAR(128) NOT NULL COMMENT '平台岗位ID',
+  title                   VARCHAR(255) NULL COMMENT '岗位标题',
+  company                 VARCHAR(255) NULL COMMENT '公司名',
+  city_name               VARCHAR(64)  NULL COMMENT '城市',
+  city_tier               TINYINT      NULL COMMENT '1核心 2可接受 3不投',
+  salary_raw              VARCHAR(64)  NULL COMMENT '薪资原文',
+  salary_type             VARCHAR(16)  NULL COMMENT '月/日/时/面议',
+  salary_daily            DECIMAL(10,2) NULL COMMENT '折算日薪下限',
+  salary_ok               TINYINT      NULL COMMENT '1达标 0不达标 NULL未知',
+  salary_unknown          TINYINT      NOT NULL DEFAULT 0 COMMENT '1=面议或无法折算',
+  degree_level            TINYINT      NULL COMMENT '0不限 1大专 2本科 3硕士 4博士',
+  degree_ok               TINYINT      NULL COMMENT '1可投 0不可投',
+  days_per_week           TINYINT      NULL COMMENT '实习每周天数',
+  intern_duration_months  TINYINT      NULL COMMENT '实习时长（月）',
+  hr_name                 VARCHAR(64)  NULL COMMENT 'HR姓名（仅 BOSS）',
+  hr_title                VARCHAR(64)  NULL COMMENT 'HR职位（仅 BOSS）',
+  hr_active               VARCHAR(32)  NULL COMMENT 'HR活跃度（仅 BOSS）',
+  company_size_level      TINYINT      NULL COMMENT '0未知 1小 2中 3大',
+  skills_raw              TEXT         NULL COMMENT 'DWD技能标签',
+  skill_hits              INT          NOT NULL DEFAULT 0 COMMENT '命中简历技能数',
+  direction_tag           VARCHAR(32)  NULL COMMENT '数据开发/数据仓库/ETL/数据工程/噪声等',
+  pass_flag               TINYINT      NOT NULL DEFAULT 0 COMMENT '1通过 0拒绝',
+  needs_manual            TINYINT      NOT NULL DEFAULT 0 COMMENT '1需人工确认',
+  reject_stage            VARCHAR(16)  NULL COMMENT 'hard/direction/manual',
+  reject_reason           VARCHAR(255) NULL COMMENT '拒绝或待确认原因',
+  score                   DECIMAL(5,1) NOT NULL DEFAULT 0 COMMENT '软排序总分',
+  score_breakdown         JSON         NULL COMMENT '各维度得分明细',
+  rank_no                 INT          NULL COMMENT '同批通过岗位排名',
+  url                     VARCHAR(1024) NULL COMMENT '岗位链接',
+  deadline                DATE         NULL COMMENT '截止日期',
+  first_seen_date         DATE         NULL COMMENT '首次发现',
+  last_seen_date          DATE         NULL COMMENT '最近发现',
+  rule_version            VARCHAR(16)  NOT NULL COMMENT '筛选规则版本',
+  created_at              DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at              DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  UNIQUE KEY uk_run_job (run_id, platform, job_key),
+  KEY idx_eval_pass (run_id, pass_flag, score),
+  KEY idx_eval_batch (batch_date, run_id),
+  KEY idx_eval_city (city_name),
+  KEY idx_eval_rule (rule_version)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='ADS岗位筛选评估结果';
+
+-- ------------------------------------------------------------
+-- 9. ADS：投递记录
+--    粒度：一个 (platform, job_key) 一行，防止重复投递。
+--    投递事实不可重建，不随筛选结果重跑而覆盖。
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS ads_application (
+  id               BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY COMMENT '技术主键',
+  platform         VARCHAR(16)  NOT NULL COMMENT '来源平台 boss/shixiseng',
+  job_key          VARCHAR(128) NOT NULL COMMENT '平台岗位ID',
+  pool_batch_date  DATE         NULL COMMENT '来自哪一批筛选结果',
+  pool_run_id      VARCHAR(32)  NULL COMMENT '来自哪一次 ADS 评估运行',
+  title            VARCHAR(255) NULL COMMENT '岗位标题快照',
+  company          VARCHAR(255) NULL COMMENT '公司名快照',
+  city_name        VARCHAR(64)  NULL COMMENT '城市快照',
+  url              VARCHAR(1024) NULL COMMENT '岗位链接快照',
+  salary_raw       VARCHAR(64)  NULL COMMENT '薪资快照',
+  score            DECIMAL(5,1) NULL COMMENT '筛选时的分数',
+  status           VARCHAR(16)  NOT NULL DEFAULT '待确认' COMMENT '待确认/待投递/待打招呼/已投递/已打招呼/失败/面试/结束/已忽略',
+  source           VARCHAR(16)  NOT NULL DEFAULT 'manual' COMMENT 'manual/auto',
+  greeting_text    TEXT         NULL COMMENT '实际发送的招呼语',
+  resume_path      VARCHAR(512) NULL COMMENT '投递使用的简历路径',
+  confirmed_at     DATETIME     NULL COMMENT '人工确认时间',
+  applied_at       DATETIME     NULL COMMENT '实际投递时间',
+  last_action_at   DATETIME     NULL COMMENT '最近状态变化时间',
+  error_msg        VARCHAR(500) NULL COMMENT '失败原因',
+  note             VARCHAR(500) NULL COMMENT '备注',
+  created_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  updated_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  UNIQUE KEY uk_application (platform, job_key),
+  KEY idx_application_status (status),
+  KEY idx_application_batch (pool_batch_date),
+  KEY idx_application_run (pool_run_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='ADS投递记录';

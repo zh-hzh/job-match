@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>岗位投递面板</title>
+<style>
+  :root {
+    --bg: #f4f6fb; --card: #fff; --line: #e6eaf2; --text: #1f2937;
+    --muted: #6b7280; --primary: #2563eb; --primary-2: #1d4ed8;
+    --green: #059669; --amber: #d97706; --red: #dc2626; --gray: #6b7280;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  header { background: linear-gradient(120deg, #0f172a, #1e3a8a);
+           color: #fff; padding: 22px 28px; display: flex; flex-wrap: wrap;
+           align-items: center; justify-content: space-between; gap: 12px; }
+  header h1 { margin: 0; font-size: 22px; letter-spacing: .5px; }
+  header .sub { color: #c7d2fe; font-size: 12px; margin-top: 4px; }
+  .btn { border: 1px solid transparent; border-radius: 8px; padding: 7px 13px;
+         cursor: pointer; font-size: 13px; background: #fff; color: var(--text); }
+  .btn:hover { filter: brightness(.96); }
+  .btn.primary { background: var(--primary); color: #fff; }
+  .btn.primary:hover { background: var(--primary-2); }
+  .btn.ghost { background: transparent; color: #fff; border-color: rgba(255,255,255,.35); }
+  .btn.danger { background: #fee2e2; color: var(--red); }
+  .btn.small { padding: 4px 9px; font-size: 12px; }
+  .wrap { max-width: 1440px; margin: 0 auto; padding: 20px 24px 60px; }
+  .stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+           gap: 12px; margin-bottom: 16px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+          padding: 14px 16px; }
+  .stat .k { color: var(--muted); font-size: 12px; }
+  .stat .v { font-size: 24px; font-weight: 700; margin-top: 2px; }
+  .tabs { display: flex; gap: 8px; margin: 6px 0 14px; }
+  .tabs button { border: 1px solid var(--line); background: #fff; color: var(--muted);
+                 padding: 8px 16px; border-radius: 999px; cursor: pointer; }
+  .tabs button.active { background: #e0e7ff; color: #3730a3; border-color: #c7d2fe;
+                        font-weight: 600; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+             margin-bottom: 12px; }
+  .toolbar[hidden] { display: none; }
+  .toolbar .spacer { flex: 1; }
+  .chip { border: 1px solid var(--line); background: #fff; border-radius: 999px;
+          padding: 5px 12px; cursor: pointer; font-size: 12px; color: var(--muted); }
+  .chip.active { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+          overflow: hidden; }
+  .table-wrap { overflow: auto; max-height: 70vh; }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; }
+  th, td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left;
+           vertical-align: top; }
+  th { position: sticky; top: 0; background: #f8fafc; color: var(--muted);
+       font-size: 12px; font-weight: 600; z-index: 1; white-space: nowrap; }
+  tr:hover td { background: #fbfdff; }
+  .title { font-weight: 600; color: #111827; }
+  .title:hover { color: var(--primary); }
+  .muted { color: var(--muted); font-size: 12px; }
+  .nowrap { white-space: nowrap; }
+  .num { font-variant-numeric: tabular-nums; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px;
+           font-size: 12px; white-space: nowrap; }
+  .b-green { background: #ecfdf5; color: #047857; }
+  .b-amber { background: #fffbeb; color: #b45309; }
+  .b-red { background: #fef2f2; color: #b91c1c; }
+  .b-gray { background: #f3f4f6; color: #4b5563; }
+  .b-blue { background: #eff6ff; color: #1d4ed8; }
+  .skills { max-width: 240px; color: #374151; font-size: 12px;
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .empty { padding: 40px; text-align: center; color: var(--muted); }
+  .modal { position: fixed; inset: 0; background: rgba(15,23,42,.45);
+           display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 9; }
+  .modal[hidden] { display: none; }
+  .modal-box { background: #fff; border-radius: 14px; width: min(680px, 100%);
+               padding: 20px; box-shadow: 0 20px 60px rgba(0,0,0,.25); }
+  .modal-box h3 { margin: 0 0 10px; }
+  .modal-box textarea { width: 100%; min-height: 150px; border: 1px solid var(--line);
+                        border-radius: 10px; padding: 10px; resize: vertical;
+                        font: inherit; }
+  .modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+  .toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
+           background: #111827; color: #fff; padding: 10px 16px; border-radius: 8px;
+           opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 20; }
+  .toast.show { opacity: 1; }
+  @media (max-width: 900px) {
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .wrap { padding: 14px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>岗位投递面板</h1>
+    <div class="sub" id="runInfo">加载中…</div>
+  </div>
+  <button class="btn ghost" id="refreshBtn">刷新</button>
+</header>
+
+<div class="wrap">
+  <div class="stats" id="stats"></div>
+
+  <div class="tabs">
+    <button data-tab="todo" class="active">待处理</button>
+    <button data-tab="handled">已处理</button>
+    <button data-tab="history">已完成</button>
+    <button data-tab="ignored">已忽略</button>
+  </div>
+
+  <div class="toolbar" id="jobToolbar">
+    <button class="chip active" data-filter="all">全部</button>
+    <button class="chip" data-filter="pass" id="chipPass">仅通过</button>
+    <button class="chip" data-filter="manual" id="chipManual">仅待确认</button>
+    <div class="spacer"></div>
+    <span class="muted" id="jobCount"></span>
+  </div>
+
+  <div class="card" id="jobCard">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th><th>分数</th><th>平台</th><th>岗位 / 公司</th><th>城市</th>
+            <th>薪资</th><th>方向 / 技能</th><th>状态</th><th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="jobBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card" id="historyCard" hidden>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>时间</th><th>平台</th><th>岗位 / 公司</th><th>城市</th>
+            <th>状态</th><th>招呼语</th><th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="historyBody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="modal" hidden>
+  <div class="modal-box">
+    <h3 id="modalTitle">招呼语</h3>
+    <textarea id="greetingText" readonly></textarea>
+    <div class="muted" style="margin-top: 8px;">招呼语由 BOSS worker 自动发送，发出后还会紧跟一张简历图片。</div>
+    <div class="modal-actions">
+      <button class="btn" id="copyBtn">复制</button>
+      <button class="btn" id="closeBtn">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const state = { tab: 'todo', jobFilter: 'all', meta: null, jobs: [], history: [] };
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function badge(status, text) {
+  const map = {
+    '待投递': 'b-blue', '待打招呼': 'b-blue', '已投递': 'b-green', '已打招呼': 'b-green', '失败': 'b-red',
+    '已忽略': 'b-gray', '面试': 'b-amber', '结束': 'b-gray', '待确认': 'b-amber'
+  };
+  return `<span class="badge ${map[status] || 'b-gray'}">${esc(text || status)}</span>`;
+}
+
+async function api(url, options) {
+  const res = await fetch(url, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || res.statusText);
+  return data;
+}
+
+function renderMeta() {
+  const m = state.meta;
+  const run = m && m.run;
+  document.getElementById('runInfo').textContent = run
+    ? `最新运行 ${run.run_id} · 批次 ${run.batch_date} · 共 ${run.total} 个岗位`
+    : '还没有评估结果';
+  const counts = (m && m.application_counts) || {};
+  const applied = Number(counts['已投递'] || 0);
+  const greeted = Number(counts['已打招呼'] || 0);
+  const pending = Number(counts['待投递'] || 0);
+  const pendingGreet = Number(counts['待打招呼'] || 0);
+  const failed = Number(counts['失败'] || 0);
+  const cards = [
+    ['评估岗位', run ? run.total : 0],
+    ['通过', run ? run.passed : 0],
+    ['待确认', run ? run.manual : 0],
+    ['待投递', pending],
+    ['待打招呼', pendingGreet],
+    ['已投递', applied],
+    ['已打招呼', greeted],
+    ['失败', failed],
+  ];
+  document.getElementById('stats').innerHTML = cards.map(([k, v]) => (
+    `<div class="stat"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`
+  )).join('');
+}
+
+function salaryText(j) {
+  const raw = j.salary_raw || '面议';
+  if (j.salary_daily != null) return `${raw}<div class="muted">≈ ${j.salary_daily} 元/天</div>`;
+  return esc(raw);
+}
+
+function directionText(j) {
+  const dir = j.direction_tag || '未知';
+  const skills = j.skills_raw || '';
+  return `${esc(dir)}<div class="skills" title="${esc(skills)}">${esc(skills || '技能未抽取')}</div>`;
+}
+
+function renderJobs() {
+  const body = document.getElementById('jobBody');
+  let items = state.jobs;
+  if (state.jobFilter === 'pass') items = items.filter(j => j.pass_flag === 1);
+  if (state.jobFilter === 'manual') items = items.filter(j => j.needs_manual === 1);
+  if (state.jobFilter === 'confirmed') {
+    items = items.filter(j => j.application_status === '待投递' || j.application_status === '待打招呼');
+  }
+  if (state.jobFilter === 'failed') items = items.filter(j => j.application_status === '失败');
+  document.getElementById('jobCount').textContent = `共 ${items.length} 条`;
+  if (!items.length) {
+    body.innerHTML = '<tr><td colspan="9"><div class="empty">没有岗位</div></td></tr>';
+    return;
+  }
+  body.innerHTML = items.map(j => {
+    const status = j.application_status
+      ? badge(j.application_status)
+      : (j.needs_manual ? badge('待确认') : badge('通过', '通过'));
+    const st = j.application_status;
+    const isPending = st === '待投递' || st === '待打招呼';
+    const actions = st
+      ? `<div class="actions">
+           ${isPending ? `<button class="btn small danger" data-action="failed" data-id="${j.application_id}">标记失败</button>` : ''}
+           ${(isPending || st === '失败') ? `<button class="btn small" data-action="revoke" data-id="${j.application_id}">撤销</button>` : ''}
+           ${(st === '失败' || st === '已忽略') ? `<button class="btn small" data-action="retry" data-id="${j.application_id}">重试</button>` : ''}
+         </div>`
+      : `<div class="actions">
+           <button class="btn small primary" data-action="confirm" data-platform="${esc(j.platform)}" data-key="${esc(j.job_key)}">确认</button>
+           <button class="btn small" data-action="skip" data-platform="${esc(j.platform)}" data-key="${esc(j.job_key)}">跳过</button>
+         </div>`;
+    const title = j.url
+      ? `<a class="title" href="${esc(j.url)}" target="_blank" rel="noreferrer">${esc(j.title)}</a>`
+      : `<span class="title">${esc(j.title)}</span>`;
+    return `<tr>
+      <td class="num">${j.rank_no || '-'}</td>
+      <td class="num"><b>${j.score != null ? j.score : '-'}</b></td>
+      <td>${esc(j.platform === 'boss' ? 'BOSS' : '实习僧')}</td>
+      <td>${title}<div class="muted">${esc(j.company || '-')}</div></td>
+      <td>${esc(j.city_name || '-')}</td>
+      <td>${salaryText(j)}</td>
+      <td>${directionText(j)}</td>
+      <td>${status}${j.needs_manual && j.reject_reason ? `<div class="muted">${esc(j.reject_reason)}</div>` : ''}</td>
+      <td>${actions}</td>
+    </tr>`;
+  }).join('');
+}
+
+function renderHistory() {
+  const body = document.getElementById('historyBody');
+  const isIgnored = state.tab === 'ignored';
+  const doneStatuses = ['已投递', '已打招呼', '面试', '结束'];
+  const rows = state.history.filter(a => isIgnored
+    ? a.status === '已忽略'
+    : doneStatuses.includes(a.status));
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="7"><div class="empty">${isIgnored ? '还没有已忽略的岗位' : '还没有已完成的投递或打招呼记录'}</div></td></tr>`;
+    return;
+  }
+  body.innerHTML = rows.map(a => {
+    const actions = [];
+    if (isIgnored) {
+      actions.push(`<button class="btn small" data-action="retry" data-id="${a.id}">重试</button>`);
+    }
+    if (a.greeting_text) {
+      actions.push(`<button class="btn small" data-action="view" data-id="${a.id}">查看招呼语</button>`);
+    }
+    const title = a.url
+      ? `<a class="title" href="${esc(a.url)}" target="_blank" rel="noreferrer">${esc(a.title)}</a>`
+      : `<span class="title">${esc(a.title)}</span>`;
+    return `<tr>
+      <td class="nowrap">${esc(a.updated_at || a.created_at || '')}</td>
+      <td>${esc(a.platform === 'boss' ? 'BOSS' : '实习僧')}</td>
+      <td>${title}<div class="muted">${esc(a.company || '-')}</div></td>
+      <td>${esc(a.city_name || '-')}</td>
+      <td>${badge(a.status)}${a.error_msg ? `<div class="muted">${esc(a.error_msg)}</div>` : ''}</td>
+      <td>${a.greeting_text ? '<span class="muted">已生成</span>' : '-'}</td>
+      <td><div class="actions">${actions.join('')}</div></td>
+    </tr>`;
+  }).join('');
+}
+
+async function loadMeta() {
+  state.meta = await api('/api/meta');
+  renderMeta();
+}
+
+async function loadJobs() {
+  const filter = state.tab === 'todo' ? 'todo' : 'handled';
+  const data = await api(`/api/jobs?filter=${filter}`);
+  state.jobs = data.items || [];
+  renderJobs();
+}
+
+async function loadHistory() {
+  state.history = await api('/api/applications');
+  renderHistory();
+}
+
+async function refreshAll() {
+  try {
+    await Promise.all([loadMeta(), loadJobs(), loadHistory()]);
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+function showGreeting(text) {
+  document.getElementById('greetingText').value = text || '';
+  document.getElementById('modalTitle').textContent = text ? '招呼语' : '提示';
+  document.getElementById('modal').hidden = false;
+}
+
+async function confirmJob(platform, key) {
+  try {
+    const res = await api(`/api/jobs/${encodeURIComponent(platform)}/${encodeURIComponent(key)}/confirm`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    });
+    if (res.need_greeting) {
+      showGreeting(res.greeting);
+    } else {
+      toast('已加入待投递，实习僧可直接投递');
+    }
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function skipJob(platform, key) {
+  if (!confirm('确认跳过这个岗位？')) return;
+  try {
+    await api(`/api/jobs/${encodeURIComponent(platform)}/${encodeURIComponent(key)}/skip`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    });
+    toast('已跳过');
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function markFailed(id) {
+  const msg = prompt('失败原因', '投递失败');
+  if (msg === null) return;
+  try {
+    await api(`/api/applications/${id}/failed`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ error_msg: msg })
+    });
+    toast('已标记失败');
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function viewGreeting(id) {
+  const a = state.history.find(x => x.id === id);
+  if (a) showGreeting(a.greeting_text);
+}
+
+async function revokeApplication(id) {
+  if (!confirm('撤销后这条会转为已忽略，不会投递，确定吗？')) return;
+  try {
+    await api(`/api/applications/${id}/revoke`, { method: 'POST' });
+    toast('已撤销，转为已忽略');
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function retryApplication(id) {
+  try {
+    await api(`/api/applications/${id}/retry`, { method: 'POST' });
+    toast('已重置为待处理');
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+document.getElementById('refreshBtn').onclick = refreshAll;
+
+function configureChips() {
+  const passChip = document.getElementById('chipPass');
+  const manualChip = document.getElementById('chipManual');
+  if (state.tab === 'handled') {
+    passChip.textContent = '已确认';
+    passChip.dataset.filter = 'confirmed';
+    manualChip.textContent = '失败';
+    manualChip.dataset.filter = 'failed';
+  } else {
+    passChip.textContent = '仅通过';
+    passChip.dataset.filter = 'pass';
+    manualChip.textContent = '仅待确认';
+    manualChip.dataset.filter = 'manual';
+  }
+  state.jobFilter = 'all';
+  document.querySelectorAll('.chip').forEach(b => b.classList.toggle('active', b.dataset.filter === 'all'));
+}
+
+document.querySelectorAll('.tabs button').forEach(btn => {
+  btn.onclick = async () => {
+    document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.tab = btn.dataset.tab;
+    configureChips();
+    const isHistory = state.tab === 'history' || state.tab === 'ignored';
+    document.getElementById('jobCard').hidden = isHistory;
+    document.getElementById('jobToolbar').hidden = isHistory;
+    document.getElementById('historyCard').hidden = !isHistory;
+    if (isHistory) await loadHistory(); else await loadJobs();
+  };
+});
+
+document.querySelectorAll('.chip').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('.chip').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.jobFilter = btn.dataset.filter;
+    renderJobs();
+  };
+});
+
+document.getElementById('jobBody').addEventListener('click', ev => {
+  const btn = ev.target.closest('button[data-action]');
+  if (!btn) return;
+  const action = btn.dataset.action;
+  if (action === 'confirm') confirmJob(btn.dataset.platform, btn.dataset.key);
+  if (action === 'skip') skipJob(btn.dataset.platform, btn.dataset.key);
+  if (action === 'failed') markFailed(Number(btn.dataset.id));
+  if (action === 'revoke') revokeApplication(Number(btn.dataset.id));
+  if (action === 'retry') retryApplication(Number(btn.dataset.id));
+});
+
+document.getElementById('historyBody').addEventListener('click', ev => {
+  const btn = ev.target.closest('button[data-action]');
+  if (!btn) return;
+  const action = btn.dataset.action;
+  if (action === 'failed') markFailed(Number(btn.dataset.id));
+  if (action === 'revoke') revokeApplication(Number(btn.dataset.id));
+  if (action === 'view') viewGreeting(Number(btn.dataset.id));
+  if (action === 'retry') retryApplication(Number(btn.dataset.id));
+});
+
+document.getElementById('closeBtn').onclick = () => { document.getElementById('modal').hidden = true; };
+document.getElementById('copyBtn').onclick = async () => {
+  const text = document.getElementById('greetingText').value;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已复制');
+  } catch (e) { toast('复制失败，请手动选择'); }
+};
+document.getElementById('modal').addEventListener('click', ev => {
+  if (ev.target.id === 'modal') document.getElementById('modal').hidden = true;
+});
+
+refreshAll();
+</script>
+</body>
+</html>

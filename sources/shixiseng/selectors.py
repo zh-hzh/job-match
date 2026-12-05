@@ -25,6 +25,8 @@ REQUIREMENTS = ('.resume_content',)
 COMPANY = ('.com-name',)
 COMPANY_INTRO = ('.com_intro',)
 COMPANY_TAGS = ('.com-tags',)
+# 2026-12-05 新增：公司规模在 Nuxt SSR 数据里，形如 h.scale="2000人以上"
+COMPANY_SCALE_RE = r'\.scale="([^"]*)"'
 
 # 2026-12-02 新增：完整工作地点、刷新时间、截止日期
 # 详情页「工作地点」形如：天津市/天津市/南开区 格调大厦608

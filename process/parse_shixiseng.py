@@ -8,18 +8,18 @@ from common.config import RAW_DIR
 from common.db import execute, query
 from sources.shixiseng.parser import parse_detail
 
-PARSER_VERSION = 'v1'
+PARSER_VERSION = 'v2'
 
 INSERT_SQL = """
     INSERT INTO ods_shixiseng_job
       (crawl_log_id, batch_id, platform, job_key, url, raw_file,
        content_hash, parser_version, crawl_date,
-       title, city_name, address, company, salary_raw,
+       title, city_name, address, company, company_scale_raw, salary_raw,
        days_per_week_raw, intern_duration_raw, degree_raw, tags_raw,
        jd_text, company_info, refresh_time, deadline)
     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-            %s, %s)
+            %s, %s, %s)
     ON DUPLICATE KEY UPDATE
       raw_file = VALUES(raw_file),
       content_hash = VALUES(content_hash),
@@ -28,6 +28,7 @@ INSERT_SQL = """
       city_name = VALUES(city_name),
       address = VALUES(address),
       company = VALUES(company),
+      company_scale_raw = VALUES(company_scale_raw),
       salary_raw = VALUES(salary_raw),
       days_per_week_raw = VALUES(days_per_week_raw),
       intern_duration_raw = VALUES(intern_duration_raw),
@@ -79,10 +80,10 @@ def parse_batch(batch_id):
             row['url'], log['file_path'],
             log['content_hash'], PARSER_VERSION, crawl_date,
             row['title'], row['city_name'], row['address'],
-            row['company'], row['salary_raw'], row['days_per_week_raw'],
-            row['intern_duration_raw'], row['degree_raw'], row['tags_raw'],
-            row['jd_text'], row['company_info'], row['refresh_time'],
-            row['deadline'],
+            row['company'], row['company_scale_raw'], row['salary_raw'],
+            row['days_per_week_raw'], row['intern_duration_raw'],
+            row['degree_raw'], row['tags_raw'], row['jd_text'],
+            row['company_info'], row['refresh_time'], row['deadline'],
         ))
         written += 1
 
