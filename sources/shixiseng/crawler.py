@@ -18,7 +18,6 @@ HEADERS = {
 }
 
 PAGE_SIZE = 20
-MAX_PAGES = 10
 REQUEST_INTERVAL = 1.0
 
 
@@ -46,8 +45,10 @@ def _get(session, url, retries=2):
     return None, last_status, last_error
 
 
-def crawl(keyword, city, limit, batch_id=None, job_type=None):
+def crawl(keyword, city, limit, batch_id=None, job_type=None, max_pages=3):
     """抓取一个 关键词 × 城市。
+
+    limit 表示每页最多抓多少条详情，max_pages 表示最多翻多少页。
 
     Returns:
         (batch_id, stats)
@@ -63,10 +64,10 @@ def crawl(keyword, city, limit, batch_id=None, job_type=None):
         'jobs': 0,
     }
 
-    print('\n实习僧采集：%s / %s / 最多 %d 条（batch=%s）'
-          % (keyword, city, limit, batch_id))
+    print('\n实习僧采集：%s / %s / 每页最多 %d 条 / 最多 %d 页（batch=%s）'
+          % (keyword, city, limit, max_pages, batch_id))
 
-    for page in range(1, MAX_PAGES + 1):
+    for page in range(1, max_pages + 1):
         url = S.SEARCH_URL.format(
             keyword=quote(keyword), city=quote(city), page=page)
         html, http_status, error = _get(session, url)
@@ -85,8 +86,7 @@ def crawl(keyword, city, limit, batch_id=None, job_type=None):
             '%s_%s_p%d' % (_safe_name(keyword), _safe_name(city), page), html)
 
         ids = [i for i in parse_search_links(html) if i not in seen]
-        remaining = max(0, limit - len(seen))
-        page_ids = ids[:remaining]
+        page_ids = ids[:limit]
         log_request(
             batch_id=batch_id, platform='shixiseng', data_type='list',
             keyword=keyword, city_param=city, job_type_param=job_type, page_no=page, url=url,
@@ -142,8 +142,6 @@ def crawl(keyword, city, limit, batch_id=None, job_type=None):
 
             time.sleep(REQUEST_INTERVAL)
 
-        if len(seen) >= limit:
-            break
         time.sleep(REQUEST_INTERVAL)
 
     print('\n实习僧采集完成：%s' % stats)

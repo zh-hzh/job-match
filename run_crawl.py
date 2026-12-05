@@ -17,7 +17,10 @@ def main(argv=None):
                         choices=['shixiseng', 'boss'])
     parser.add_argument('--keyword', required=True, help='搜索关键词')
     parser.add_argument('--city', default='全国', help='城市参数')
-    parser.add_argument('--limit', type=int, default=10, help='最多抓多少条')
+    parser.add_argument('--limit', type=int, default=20,
+                        help='每页最多抓多少条（BOSS 为该组合的详情上限）')
+    parser.add_argument('--max-pages', type=int, default=3,
+                        help='实习僧最多翻多少页，每页最多 --limit 条')
     parser.add_argument('--batch-id', help='不填则自动生成')
     parser.add_argument('--no-detail', action='store_true',
                         help='BOSS 只抓列表，不抓详情')
@@ -47,6 +50,7 @@ def main(argv=None):
             limit=args.limit,
             batch_id=batch_id,
             job_type=args.job_type,
+            max_pages=args.max_pages,
         )
         if args.parse:
             parse_shixiseng_batch(batch_id)
