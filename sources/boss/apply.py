@@ -16,7 +16,7 @@ from DrissionPage import WebPage
 
 from common.db import query, execute
 from common.notify import notify
-from config.greeting import clean_title
+from config.greeting import clean_title, availability_text, profile_intro
 from sources.boss.config import co, LOGIN_TIMEOUT
 
 DEBUG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
@@ -290,9 +290,10 @@ def mark_application(app_id, status, error=None):
 
 def default_greeting(app):
     title = clean_title(app.get('title')) or '数据开发实习生'
-    return ('您好，我是2028届本科毕业生，某大学数据相关专业专业，'
-            '对「%s」实习岗位很感兴趣，熟悉 SQL、Python、Spark、Hive 等数据开发技能，'
-            '2027年1月起可实习，寒假可全职 5 天/周。方便的话想进一步沟通，简历我可以发您，谢谢！' % title)
+    return ('您好，我是%s，对「%s」实习岗位很感兴趣，'
+            '熟悉 SQL、Python、Spark、Hive 等数据开发技能%s。'
+            '方便的话想进一步沟通，简历我可以发您，谢谢！'
+            % (profile_intro(), title, availability_text()))
 
 
 def apply_one(page, app, dry_run=False):

@@ -1,17 +1,38 @@
 # -*- coding: utf-8 -*-
-"""投递招呼语模板。"""
+"""投递招呼语模板。
 
+个人信息不写进代码，统一从项目根目录 .env 读取（.env 已被 gitignore）：
+  JOB_MATCH_GRAD_YEAR / JOB_MATCH_SCHOOL / JOB_MATCH_MAJOR / JOB_MATCH_AVAILABILITY
+"""
+
+import os
 import re
 
-GREETING_TEMPLATE = (
-    "您好，我是2028届本科毕业生，某大学数据相关专业专业，"
-    "关注到贵司在{city}招聘的「{title}」实习岗位。"
-    "我熟悉 {skills} 等数据开发技能，2027年1月起可实习，寒假可全职 5 天/周。"
-    "方便的话想进一步沟通，简历我可以发您，谢谢！"
-)
+import common.config  # noqa: F401  确保 .env 已加载
 
 # 岗位标题末尾的平台编号，如 数据仓库开发实习(A188763)
 TITLE_CODE_RE = re.compile(r'\s*[（(]\s*[A-Za-z]{1,4}\d{2,}\s*[)）]\s*$')
+
+
+def _env(key):
+    return (os.getenv(key) or '').strip()
+
+
+def profile_intro():
+    """如“2028届本科毕业生，某某大学数据相关专业”。"""
+    year = _env('JOB_MATCH_GRAD_YEAR')
+    school = _env('JOB_MATCH_SCHOOL')
+    major = _env('JOB_MATCH_MAJOR')
+    parts = ['%s届本科毕业生' % year if year else '本科毕业生']
+    if school or major:
+        parts.append(school + major)
+    return '，'.join(parts)
+
+
+def availability_text():
+    """带前导逗号的可实习说明；未配置时为空串。"""
+    text = _env('JOB_MATCH_AVAILABILITY')
+    return '，' + text if text else ''
 
 
 def clean_title(title):
@@ -27,4 +48,7 @@ def build_greeting(row):
     raw = row.get('skills_raw') or 'SQL、Python、Hive'
     parts = [s.strip() for s in raw.replace('，', ',').split(',') if s.strip()]
     skills = '、'.join(parts[:3]) if parts else 'SQL、Python、Hive'
-    return GREETING_TEMPLATE.format(city=city, title=title, skills=skills)
+    return ('您好，我是%s，关注到贵司在%s招聘的「%s」实习岗位。'
+            '我熟悉 %s 等数据开发技能%s。'
+            '方便的话想进一步沟通，简历我可以发您，谢谢！'
+            % (profile_intro(), city, title, skills, availability_text()))
