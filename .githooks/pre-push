@@ -1,0 +1,10 @@
+#!/bin/sh
+# 推送前隐私检查
+PY="D:/Python312/python.exe"
+[ -x "$PY" ] || PY=python
+if git rev-parse --verify origin/main >/dev/null 2>&1; then
+    RANGE="origin/main..HEAD"
+else
+    RANGE="HEAD~1..HEAD"
+fi
+"$PY" scripts/check_privacy.py --range "$RANGE" || exit 1

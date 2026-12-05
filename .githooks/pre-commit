@@ -1,0 +1,5 @@
+#!/bin/sh
+# 提交前隐私检查
+PY="D:/Python312/python.exe"
+[ -x "$PY" ] || PY=python
+"$PY" scripts/check_privacy.py --staged || exit 1

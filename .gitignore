@@ -1,4 +1,5 @@
 .env
+.privacy_rules
 data/
 deliver/
 __pycache__/
