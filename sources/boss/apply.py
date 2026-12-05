@@ -23,7 +23,7 @@ DEBUG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))), 'data', 'apply_debug')
 RESUME_PDF = os.getenv(
     'BOSS_RESUME_PDF',
-    r'data/resume/resume.pdf',
+    os.path.join(os.path.dirname(DEBUG_DIR), 'resume', 'resume.pdf'),
 )
 RESUME_IMAGE = os.path.join(os.path.dirname(DEBUG_DIR), 'resume', 'boss_resume.png')
 PAGE_WAIT = 3.0
@@ -210,7 +210,7 @@ def save_debug(page, job_key, tag):
 def ensure_resume_image():
     """把投递用 PDF 首页渲染成图片，供 BOSS 聊天里直接发图。"""
     if not RESUME_PDF or not os.path.exists(RESUME_PDF):
-        return None
+        return RESUME_IMAGE if os.path.exists(RESUME_IMAGE) else None
     try:
         if (os.path.exists(RESUME_IMAGE)
                 and os.path.getmtime(RESUME_IMAGE) >= os.path.getmtime(RESUME_PDF)):
