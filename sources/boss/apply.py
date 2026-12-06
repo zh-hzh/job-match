@@ -182,35 +182,44 @@ def _input_value(ele):
     return str(value or '').strip()
 
 
-def fill_chat(page, ele, text):
+def send_greeting(page, ele, greeting):
+    """用真实键盘输入招呼语并发送，确认输入框已清空才算成功。"""
     try:
+        ele.click()
+        time.sleep(0.3)
         try:
-            ele.click()
             ele.clear()
         except Exception:
             pass
+        page.actions.type(greeting)
+        time.sleep(0.8)
+        if not _input_value(ele):
+            return False, '招呼语输入失败'
+        # BOSS 聊天框回车即发送
         try:
-            ele.input(text)
+            page.actions.key_down('ENTER')
+            page.actions.key_up('ENTER')
         except Exception:
             pass
-        if not _input_value(ele):
-            page.run_js(
-                "const el=arguments[0], t=arguments[1]; el.focus();"
-                "if ('value' in el) {"
-                "const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;"
-                "Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, t);"
-                "} else { el.innerText = t; }"
-                "el.dispatchEvent(new Event('input', {bubbles: true}));",
-                ele, text,
-            )
-        page.run_js(
-            "arguments[0].dispatchEvent(new InputEvent('input',"
-            "{bubbles:true,inputType:'insertText',data:arguments[1]}));",
-            ele, text,
-        )
-        return bool(_input_value(ele))
-    except Exception:
-        return False
+        time.sleep(2)
+        if not _input_value(ele) and greeting[:15] in body_text(page):
+            return True, None
+        # 回车没生效时再点发送按钮
+        btn = find_send_button(page)
+        if btn:
+            try:
+                btn.click()
+            except Exception:
+                try:
+                    btn.click(by_js=True)
+                except Exception:
+                    pass
+            time.sleep(2)
+        if not _input_value(ele) and greeting[:15] in body_text(page):
+            return True, None
+        return False, '招呼语仍停留在输入框，未发送'
+    except Exception as exc:
+        return False, '发送招呼语异常：%s' % exc
 
 
 def _visible(ele):
@@ -403,55 +412,12 @@ def apply_one(page, app, dry_run=False):
         save_debug(page, app['job_key'], 'no_chat_input')
         return 'failed', '没有找到聊天输入框，可能被安全验证拦截'
 
-    if not fill_chat(page, input_ele, greeting):
-        save_debug(page, app['job_key'], 'fill_failed')
-        return 'failed', '招呼语输入失败'
-
-    time.sleep(1)
-    send_btn = find_send_button(page)
-    if not send_btn:
-        save_debug(page, app['job_key'], 'no_send_button')
-        return 'failed', '没有找到可见的发送按钮'
-
-    if 'disabled' in (send_btn.attr('class') or ''):
-        page.run_js(
-            "arguments[0].dispatchEvent(new InputEvent('input',"
-            "{bubbles:true,inputType:'insertText',data:arguments[1]}));",
-            input_ele, greeting,
-        )
-        time.sleep(0.8)
-        send_btn = find_send_button(page)
-    if not send_btn:
-        save_debug(page, app['job_key'], 'send_disabled')
-        return 'failed', '发送按钮不可用'
-
-    try:
-        send_btn.click()
-    except Exception:
-        try:
-            send_btn.click(by_js=True)
-        except Exception:
-            save_debug(page, app['job_key'], 'send_click_failed')
-            return 'failed', '点击发送按钮失败'
-    time.sleep(2.5)
-    text = body_text(page)
-    if greeting[:15] in text or any(marker in text for marker in SENT_MARKERS):
-        send_resume_image(page, image_path)
-        return 'greeted', None
-
-    # 弹窗里的“发送”是 div，普通点击可能不触发，补一次 JS 点击
-    try:
-        page.run_js('arguments[0].click()', send_btn)
-        time.sleep(2)
-        text = body_text(page)
-        if greeting[:15] in text:
-            send_resume_image(page, image_path)
-            return 'greeted', None
-    except Exception:
-        pass
-
-    save_debug(page, app['job_key'], 'send_unknown')
-    return 'failed', '点击发送后未检测到招呼语'
+    ok, reason = send_greeting(page, input_ele, greeting)
+    if not ok:
+        save_debug(page, app['job_key'], 'send_unknown')
+        return 'failed', reason
+    send_resume_image(page, image_path)
+    return 'greeted', None
 
 
 def run(limit=3, app_id=None, dry_run=False):

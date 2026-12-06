@@ -33,11 +33,18 @@ def availability_text():
     return _env('JOB_MATCH_AVAILABILITY')
 
 
+def candidate_skills():
+    """本人真实掌握、可以在招呼语里写的技能，绝不使用岗位标签。"""
+    raw = _env('JOB_MATCH_SKILLS')
+    if not raw:
+        return 'SQL、数据仓库'
+    parts = [s.strip() for s in raw.replace('，', ',').split(',') if s.strip()]
+    return '、'.join(parts[:4]) if parts else 'SQL、数据仓库'
+
+
 def build_greeting(row):
     """根据岗位行生成招呼语，不做外部调用。"""
-    raw = row.get('skills_raw') or 'SQL、Python、Hive'
-    parts = [s.strip() for s in raw.replace('，', ',').split(',') if s.strip()]
-    skills = '、'.join(parts[:3]) if parts else 'SQL、Python、Hive'
+    skills = candidate_skills()
     hr = (row.get('hr_name') or '').strip()
     hr_title = (row.get('hr_title') or '').strip()
     # 优先称呼 HR 姓名（如“李先生”）；没有姓名时退回职位（如“招聘经理”）
