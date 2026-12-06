@@ -289,6 +289,7 @@ function renderJobs() {
     const isPending = st === '待投递' || st === '待打招呼';
     const actions = st
       ? `<div class="actions">
+           ${isPending ? `<button class="btn small primary" data-action="apply" data-id="${j.application_id}">投递</button>` : ''}
            ${isPending ? `<button class="btn small danger" data-action="failed" data-id="${j.application_id}">标记失败</button>` : ''}
            ${(isPending || st === '失败') ? `<button class="btn small" data-action="revoke" data-id="${j.application_id}">撤销</button>` : ''}
            ${(st === '失败' || st === '已忽略') ? `<button class="btn small" data-action="retry" data-id="${j.application_id}">重试</button>` : ''}
@@ -448,6 +449,15 @@ async function retryApplication(id) {
   } catch (e) { toast(e.message); }
 }
 
+async function applyPending(id) {
+  try {
+    const res = await api(`/api/applications/${id}/apply`, { method: 'POST' });
+    toast(res.auto_apply ? '已加入自动投递队列' : '自动投递未开启');
+    scheduleRefresh();
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
 document.getElementById('refreshBtn').onclick = refreshAll;
 
 function configureChips() {
@@ -506,6 +516,7 @@ document.getElementById('historyBody').addEventListener('click', ev => {
   const btn = ev.target.closest('button[data-action]');
   if (!btn) return;
   const action = btn.dataset.action;
+  if (action === 'apply') applyPending(Number(btn.dataset.id));
   if (action === 'failed') markFailed(Number(btn.dataset.id));
   if (action === 'revoke') revokeApplication(Number(btn.dataset.id));
   if (action === 'view') viewGreeting(Number(btn.dataset.id));

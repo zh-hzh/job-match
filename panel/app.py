@@ -77,6 +77,20 @@ def enqueue_apply(platform, app_id):
     return True
 
 
+@app.on_event('startup')
+def _resume_pending_apply():
+    """面板重启后把仍处于待投递/待打招呼的记录重新入队，避免队列丢失后卡住。"""
+    if not AUTO_APPLY:
+        return
+    rows = query("""
+        SELECT id, platform FROM ads_application
+        WHERE status IN ('待投递', '待打招呼')
+        ORDER BY id
+    """)
+    for row in rows:
+        enqueue_apply(row['platform'], row['id'])
+
+
 class ConfirmBody(BaseModel):
     note: str | None = None
 
@@ -335,6 +349,18 @@ def revoke(app_id: int):
     if not affected:
         raise HTTPException(status_code=400, detail='只有待处理或失败的记录可以撤销')
     return {'ok': True}
+
+
+@app.post('/api/applications/{app_id}/apply')
+def apply_pending(app_id: int):
+    """把已确认但还停在待投递/待打招呼的记录重新加入队列。"""
+    rows = query("""
+        SELECT platform FROM ads_application
+        WHERE id = %s AND status IN ('待投递', '待打招呼')
+    """, (app_id,))
+    if not rows:
+        raise HTTPException(status_code=400, detail='只有待投递/待打招呼的记录可以投递')
+    return {'ok': True, 'auto_apply': enqueue_apply(rows[0]['platform'], app_id)}
 
 
 @app.post('/api/applications/{app_id}/retry')
