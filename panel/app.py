@@ -205,6 +205,20 @@ def meta():
     }
 
 
+@app.get('/api/crawl-stats')
+def crawl_stats():
+    """最近采集批次的抓取/去重/新增/更新/失效统计。"""
+    items = query("""
+        SELECT batch_id, platform, crawl_date, raw_rows, unique_jobs,
+               duplicate_rows, new_jobs, updated_jobs, invalid_jobs,
+               failed_requests, duration_seconds, started_at, finished_at
+        FROM ads_crawl_stat
+        ORDER BY crawl_date DESC, started_at DESC
+        LIMIT 40
+    """)
+    return {'items': items}
+
+
 @app.get('/api/jobs')
 def jobs(filter: str = 'todo', run_id: str | None = None):
     run = _latest_run()
