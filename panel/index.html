@@ -275,7 +275,7 @@ function renderJobs() {
       <td>${esc(j.city_name || '-')}</td>
       <td>${salaryText(j)}</td>
       <td>${directionText(j)}</td>
-      <td>${status}${j.needs_manual && j.reject_reason ? `<div class="muted">${esc(j.reject_reason)}</div>` : ''}</td>
+      <td>${status}${st === '失败' && j.error_msg ? `<div class="muted" title="${esc(j.error_msg)}">${esc(j.error_msg)}</div>` : ''}${j.needs_manual && j.reject_reason ? `<div class="muted">${esc(j.reject_reason)}</div>` : ''}</td>
       <td>${actions}</td>
     </tr>`;
   }).join('');

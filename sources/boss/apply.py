@@ -35,12 +35,15 @@ CHAT_BUTTONS = (
     'text:继续沟通',
 )
 CHAT_INPUTS = (
+    'css:.startchat-dialog textarea.input-area',
+    'css:.startchat-dialog textarea',
     '#chat-input',
     'css:.chat-input',
     'css:div[contenteditable="true"]',
     'tag:textarea',
 )
 SEND_BUTTONS = (
+    'css:.startchat-dialog .send-message',
     'css:.btn-send',
     'css:.chat-op .btn-send',
     'text:发送',
@@ -135,41 +138,51 @@ def find_chat_button(page):
 def find_chat_input(page):
     for sel in CHAT_INPUTS:
         try:
-            ele = page.ele(sel, timeout=2)
-            if ele:
-                return ele
+            for ele in page.eles(sel, timeout=2):
+                if _visible(ele):
+                    return ele
         except Exception:
             pass
     return None
 
 
+def _input_value(ele):
+    try:
+        value = ele.value
+    except Exception:
+        value = ''
+    return str(value or '').strip()
+
+
 def fill_chat(page, ele, text):
     try:
-        ele.click()
         try:
+            ele.click()
             ele.clear()
         except Exception:
             pass
         try:
             ele.input(text)
         except Exception:
-            page.run_js(
-                "const el=arguments[0], t=arguments[1]; el.focus(); "
-                "el.innerText=t; el.dispatchEvent(new InputEvent('input',"
-                "{bubbles:true,inputType:'insertText',data:t}));",
-                ele, text,
-            )
-        try:
-            page.run_js(
-                "arguments[0].dispatchEvent(new InputEvent('input',"
-                "{bubbles:true,inputType:'insertText',data:arguments[1]}));",
-                ele, text,
-            )
-        except Exception:
             pass
+        if not _input_value(ele):
+            page.run_js(
+                "const el=arguments[0], t=arguments[1]; el.focus();"
+                "if ('value' in el) {"
+                "const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;"
+                "Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, t);"
+                "} else { el.innerText = t; }"
+                "el.dispatchEvent(new Event('input', {bubbles: true}));",
+                ele, text,
+            )
+        page.run_js(
+            "arguments[0].dispatchEvent(new InputEvent('input',"
+            "{bubbles:true,inputType:'insertText',data:arguments[1]}));",
+            ele, text,
+        )
+        return bool(_input_value(ele))
     except Exception:
         return False
-    return True
 
 
 def _visible(ele):
@@ -374,6 +387,17 @@ def apply_one(page, app, dry_run=False):
     if greeting[:15] in text or any(marker in text for marker in SENT_MARKERS):
         send_resume_image(page, ensure_resume_image())
         return 'greeted', None
+
+    # 弹窗里的“发送”是 div，普通点击可能不触发，补一次 JS 点击
+    try:
+        page.run_js('arguments[0].click()', send_btn)
+        time.sleep(2)
+        text = body_text(page)
+        if greeting[:15] in text:
+            send_resume_image(page, ensure_resume_image())
+            return 'greeted', None
+    except Exception:
+        pass
 
     save_debug(page, app['job_key'], 'send_unknown')
     return 'failed', '点击发送后未检测到招呼语'
