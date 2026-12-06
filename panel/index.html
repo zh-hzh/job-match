@@ -227,6 +227,9 @@ function markViewed(platform, key) {
 async function openJob(event, url, platform, jobKey) {
   event.preventDefault();
   markViewed(platform, jobKey);
+  // 立即重渲染，不必等下一次自动刷新
+  if (state.tab === 'todo' || state.tab === 'handled') renderJobs();
+  else if (state.tab === 'history' || state.tab === 'ignored') renderHistory();
   try {
     await api('/api/open-job', {
       method: 'POST',
