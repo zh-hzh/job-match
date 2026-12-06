@@ -52,6 +52,10 @@ CONFIRM_TEXTS = (
 SUCCESS_MARKERS = (
     '投递成功', '已投递', '已申请', '简历已投递', '投递已发送', '已发送简历',
 )
+QR_EXPIRED_MARKERS = (
+    '二维码已失效', '二维码失效', '二维码已过期', '二维码过期',
+    '点击刷新', '刷新二维码',
+)
 LOGIN_SELECTORS = ('css:.logined', 'css:.header .logined')
 FORM_DEFAULTS = {
     '到岗时间': '1周内',
@@ -112,6 +116,24 @@ def ensure_login(page, timeout=LOGIN_TIMEOUT):
         if is_logged_in(page):
             print('  [OK] 登录成功')
             return True
+        refresh_qr(page)
+    return False
+
+
+def refresh_qr(page):
+    """登录二维码过期时自动点“刷新”，避免刚扫就提示失效。"""
+    text = body_text(page)
+    if not any(marker in text for marker in QR_EXPIRED_MARKERS):
+        return False
+    for sel in ('text:刷新', 'text:点击刷新', 'text:刷新二维码', 'text:重新获取'):
+        try:
+            ele = page.ele(sel, timeout=0.5)
+            if ele and _visible(ele):
+                ele.click()
+                time.sleep(0.5)
+                return True
+        except Exception:
+            pass
     return False
 
 
@@ -274,6 +296,35 @@ def click_confirm(page, dialogs):
     return None
 
 
+def _applied_now(page):
+    """页面出现成功文案，或投递按钮已变成“已投递/已申请”。"""
+    if any(marker in body_text(page) for marker in SUCCESS_MARKERS):
+        return True
+    btn = find_apply_button(page)
+    if btn:
+        label = (btn.text or '').strip()
+        if any(word in label for word in ('已投递', '已申请', '继续沟通')):
+            return True
+    return False
+
+
+def wait_applied(page, timeout=12.0):
+    """确认后轮询结果；弹窗 3 秒还没关就补点一次确认，成功返回 True。"""
+    start = time.time()
+    retried = False
+    while time.time() - start < timeout:
+        time.sleep(1)
+        if _applied_now(page):
+            return True
+        if not retried and time.time() - start >= 3:
+            dialogs = dialog_info(page)
+            if dialogs:
+                # 第一次点击可能落在按钮禁用/动画状态，补点一次
+                click_confirm(page, dialogs)
+                retried = True
+    return False
+
+
 def save_debug(page, job_key, tag):
     os.makedirs(DEBUG_DIR, exist_ok=True)
     stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -371,25 +422,18 @@ def apply_one(page, app, dry_run=False):
             return 'failed', '该岗位要求完善中英文简历'
         pick_resume(page)
         fill_delivery_form(page)
-        label = click_confirm(page, dialogs)
-        if not label:
-            save_debug(page, app['job_key'], 'no_confirm')
-            return 'failed', '弹窗中没有找到确认按钮'
-        print('    确认：%s' % label)
-        time.sleep(2)
     elif not opened:
         save_debug(page, app['job_key'], 'no_dialog')
         return 'failed', '点击后没有出现投递弹窗'
 
-    text = body_text(page)
-    if any(marker in text for marker in SUCCESS_MARKERS):
-        return 'applied', None
+    label = click_confirm(page, dialogs)
+    if not label:
+        save_debug(page, app['job_key'], 'no_confirm')
+        return 'failed', '弹窗中没有找到确认按钮'
+    print('    确认：%s' % label)
 
-    btn = find_apply_button(page)
-    if btn:
-        label = (btn.text or '').strip()
-        if any(marker in label for marker in ('已投递', '已申请', '继续沟通')):
-            return 'applied', None
+    if wait_applied(page):
+        return 'applied', None
 
     dialogs = dialog_info(page)
     if dialogs:

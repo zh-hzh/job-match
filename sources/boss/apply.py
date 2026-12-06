@@ -68,6 +68,10 @@ LOGIN_SELECTORS = (
     'css:.sign-tab',
     'css:form[action*="/wapi/zppassport/login"]',
 )
+QR_EXPIRED_MARKERS = (
+    '二维码已失效', '二维码失效', '二维码已过期', '二维码过期',
+    '点击刷新', '刷新二维码',
+)
 
 
 def _has_visible(page, selectors):
@@ -116,6 +120,24 @@ def ensure_login(page):
         if is_logged_in(page):
             print('  [OK] 登录成功')
             return True
+        refresh_qr(page)
+    return False
+
+
+def refresh_qr(page):
+    """登录二维码过期时自动点“刷新”，避免刚扫就提示失效。"""
+    text = body_text(page)
+    if not any(marker in text for marker in QR_EXPIRED_MARKERS):
+        return False
+    for sel in ('text:刷新', 'text:点击刷新', 'text:刷新二维码', 'text:重新获取'):
+        try:
+            ele = page.ele(sel, timeout=0.5)
+            if ele and _visible(ele):
+                ele.click()
+                time.sleep(0.5)
+                return True
+        except Exception:
+            pass
     return False
 
 
