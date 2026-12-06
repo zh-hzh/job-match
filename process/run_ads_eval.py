@@ -283,6 +283,36 @@ def jd_hard_gaps(row):
     return list(dict.fromkeys(gaps))
 
 
+def jd_school_gap(row):
+    """JD 明确要求 211/985 且不是“优先/加分”时，视为院校硬门槛不满足。"""
+    for line in re.split(r'[\n；;。]', row.get('jd_text') or ''):
+        for marker in ('985', '211'):
+            pos = line.find(marker)
+            if pos == -1:
+                continue
+            # 只看 985/211 所在的那一小句，避免同一行后面的“优先”把硬要求放过
+            end = len(line)
+            for sep in '，,；;':
+                idx = line.find(sep, pos)
+                if idx != -1:
+                    end = min(end, idx)
+            clause = line[pos:end]
+            if '优先' not in clause and '加分' not in clause:
+                return True
+    return False
+
+
+def jd_offtarget(jd):
+    """JD 内容偏向数据治理/运维/知识图谱，且没有数仓开发信号。"""
+    text = jd or ''
+    lower = text.lower()
+    hits = [p for p in R.OFFTARGET_JD_PATTERNS if p.lower() in lower]
+    strong = [p for p in R.OFFTARGET_STRONG_PATTERNS if p.lower() in lower]
+    if len(hits) >= 2 and not strong:
+        return hits
+    return []
+
+
 def evaluate(row, today):
     """返回 ads_job_eval 的一行 dict（不含 id/batch_date）。"""
     city_tier = row.get('city_tier') or 3
@@ -356,6 +386,11 @@ def evaluate(row, today):
         result.update(reject_stage='direction', reject_reason='标题和 JD 均未命中数据开发方向')
         return result
 
+    # 院校硬性要求：明确 211/985（非“优先/加分”）直接不投
+    if jd_school_gap(row):
+        result.update(reject_stage='hard', reject_reason='要求 211/985 院校')
+        return result
+
     # 届别：27届优先/均可/及以后转人工，明确限 24–27 届才排除
     grad_stage, grad_reason = graduation(row.get('title'))
     if grad_stage == 'hard':
@@ -379,6 +414,13 @@ def evaluate(row, today):
     if gaps:
         result.update(needs_manual=1, reject_stage='manual',
                       reject_reason='JD硬性要求未覆盖：' + '、'.join(gaps))
+        return result
+
+    # 3.1 JD 正文偏向数据治理/运维/知识图谱：关键词匹配高但内容不对口，转人工
+    off = jd_offtarget(row.get('jd_text') or '')
+    if off:
+        result.update(needs_manual=1, reject_stage='manual',
+                      reject_reason='JD内容偏向数据治理/知识图谱：' + '、'.join(off[:3]))
         return result
 
     # 4. 薪资只影响排序，不淘汰：面议、低于底线都继续评分

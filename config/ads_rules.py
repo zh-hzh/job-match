@@ -5,7 +5,7 @@
 调整规则时递增 RULE_VERSION，便于对比不同批次的结果。
 """
 
-RULE_VERSION = 'ads-v4'
+RULE_VERSION = 'ads-v5'
 
 # 薪资底线（元/天）：上海 200，其他城市 100
 # 仅作为排序参考，不再作为筛选门槛
@@ -78,6 +78,7 @@ SKILL_SCORE_BANDS = (
 # JD 硬性要求段落：出现在这里的技能/条件会被当作“必须满足”
 HARD_SECTION_START = (
     '硬性要求', '必须满足', '任职资格', '任职要求', '岗位要求', '任职条件',
+    '要求：', '要求:',
 )
 HARD_SECTION_END = (
     '软性要求', '加分项', '福利', '工作职责', '岗位职责', '我们希望',
@@ -89,6 +90,15 @@ HARD_GAP_PATTERNS = (
     '数据湖', '数湖', '数据中台', '大模型', 'LLM', 'AI 工具', 'AI工具',
 )
 HARD_EXP_PATTERNS = ('3年以上', '三年以上', '5年以上', '五年以上')
+
+# JD 正文偏向数据治理/运维/知识图谱等，命中多个且没有数仓开发信号时转人工
+OFFTARGET_JD_PATTERNS = (
+    '数据治理', '数据运维', '数据录入', '数据维护', '数据校对', 'PMS',
+    '知识图谱', 'Neo4j', 'Cypher', '元数据管理', '技术文档',
+)
+OFFTARGET_STRONG_PATTERNS = (
+    'ETL', '数仓', '数据仓库', 'Spark', 'Flink', 'Hive', 'Kafka', '离线',
+)
 
 # 判断“是否给了可接受的其他选项”时，算作已覆盖的技能
 HARD_COVERED_SKILLS = PROFILE_SKILLS + ('MySQL', 'Linux', 'Excel')

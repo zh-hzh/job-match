@@ -57,6 +57,12 @@
   .title { font-weight: 600; color: #111827; }
   .title:hover { color: var(--primary); }
   .muted { color: var(--muted); font-size: 12px; }
+  .row-viewed td { background: #fffaf0; }
+  .viewed-tag {
+    display: inline-block; margin-right: 6px; padding: 1px 6px;
+    border-radius: 8px; background: #fdecc8; color: #8a5a00;
+    font-size: 11px; vertical-align: middle;
+  }
   .nowrap { white-space: nowrap; }
   .num { font-variant-numeric: tabular-nums; }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 999px;
@@ -196,8 +202,16 @@ async function api(url, options) {
 }
 
 // 岗位链接统一用自动化 profile 的浏览器打开，和投递共用登录 cookie
-async function openJob(event, url) {
+const VIEWED_PREFIX = 'jm_viewed:';
+function viewedKey(platform, key) { return VIEWED_PREFIX + platform + ':' + key; }
+function isViewed(platform, key) { return !!localStorage.getItem(viewedKey(platform, key)); }
+function markViewed(platform, key) {
+  if (platform && key) localStorage.setItem(viewedKey(platform, key), String(Date.now()));
+}
+
+async function openJob(event, url, platform, jobKey) {
   event.preventDefault();
+  markViewed(platform, jobKey);
   try {
     await api('/api/open-job', {
       method: 'POST',
@@ -281,9 +295,9 @@ function renderJobs() {
            <button class="btn small" data-action="skip" data-platform="${esc(j.platform)}" data-key="${esc(j.job_key)}">跳过</button>
          </div>`;
     const title = j.url
-      ? `<a class="title" href="${esc(j.url)}" target="_blank" rel="noreferrer" onclick="return openJob(event, this.href)">${esc(j.title)}</a>`
+      ? `${isViewed(j.platform, j.job_key) ? '<span class="viewed-tag">已查看</span>' : ''}<a class="title" href="${esc(j.url)}" target="_blank" rel="noreferrer" onclick="return openJob(event, this.href, '${esc(j.platform)}', '${esc(j.job_key)}')">${esc(j.title)}</a>`
       : `<span class="title">${esc(j.title)}</span>`;
-    return `<tr>
+    return `<tr class="${isViewed(j.platform, j.job_key) ? 'row-viewed' : ''}">
       <td class="num">${j.rank_no || '-'}</td>
       <td class="num"><b>${j.score != null ? j.score : '-'}</b></td>
       <td>${esc(j.platform === 'boss' ? 'BOSS' : '实习僧')}</td>
@@ -317,9 +331,9 @@ function renderHistory() {
       actions.push(`<button class="btn small" data-action="view" data-id="${a.id}">查看招呼语</button>`);
     }
     const title = a.url
-      ? `<a class="title" href="${esc(a.url)}" target="_blank" rel="noreferrer" onclick="return openJob(event, this.href)">${esc(a.title)}</a>`
+      ? `${isViewed(a.platform, a.job_key) ? '<span class="viewed-tag">已查看</span>' : ''}<a class="title" href="${esc(a.url)}" target="_blank" rel="noreferrer" onclick="return openJob(event, this.href, '${esc(a.platform)}', '${esc(a.job_key)}')">${esc(a.title)}</a>`
       : `<span class="title">${esc(a.title)}</span>`;
-    return `<tr>
+    return `<tr class="${isViewed(a.platform, a.job_key) ? 'row-viewed' : ''}">
       <td class="nowrap">${esc(a.updated_at || a.created_at || '')}</td>
       <td>${esc(a.platform === 'boss' ? 'BOSS' : '实习僧')}</td>
       <td>${title}<div class="muted">${esc(a.company || '-')}</div></td>
