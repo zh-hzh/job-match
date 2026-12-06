@@ -286,7 +286,7 @@ CREATE TABLE IF NOT EXISTS ads_job_eval (
   salary_raw              VARCHAR(64)  NULL COMMENT '薪资原文',
   salary_type             VARCHAR(16)  NULL COMMENT '月/日/时/面议',
   salary_daily            DECIMAL(10,2) NULL COMMENT '折算日薪下限',
-  salary_ok               TINYINT      NULL COMMENT '1达标 0不达标 NULL未知',
+  salary_ok               TINYINT      NULL COMMENT '1=日薪上限达标 0=未达标 NULL未知，仅展示不参与筛选',
   salary_unknown          TINYINT      NOT NULL DEFAULT 0 COMMENT '1=面议或无法折算',
   degree_level            TINYINT      NULL COMMENT '0不限 1大专 2本科 3硕士 4博士',
   degree_ok               TINYINT      NULL COMMENT '1可投 0不可投',

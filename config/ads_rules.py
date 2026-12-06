@@ -5,9 +5,10 @@
 调整规则时递增 RULE_VERSION，便于对比不同批次的结果。
 """
 
-RULE_VERSION = 'ads-v2'
+RULE_VERSION = 'ads-v3'
 
 # 薪资底线（元/天）：上海 200，其他城市 100
+# 仅作为排序参考，不再作为筛选门槛
 SHANGHAI_DAILY_FLOOR = 200
 DEFAULT_DAILY_FLOOR = 100
 
@@ -52,17 +53,19 @@ POSITIVE_JD_PATTERNS = (
 # 100 分制：硬门槛和方向过滤通过后才计分
 COMPANY_SIZE_SCORES = {3: 25, 2: 18, 1: 8, 0: 0}   # 大/中/小/未知
 CITY_TIER_SCORES = {1: 20, 2: 12}
-MAX_SALARY_SCORE = 20
+MAX_SALARY_SCORE = 10
 MAX_SKILL_SCORE = 15
 MAX_FRESHNESS_SCORE = 10
 MAX_HR_SCORE = 10
 
-# 薪资得分：达到底线 10 分，1.2 倍 15 分，1.5 倍及以上 20 分
+# 薪资得分：按日薪上限算，达到底线 5 分，1.2 倍 7 分，1.5 倍及以上 10 分
+# 低于底线或薪资未知只影响排序，不影响是否通过
 SALARY_SCORE_BANDS = (
-    (1.5, 20),
-    (1.2, 15),
-    (1.0, 10),
+    (1.5, 10),
+    (1.2, 7),
+    (1.0, 5),
 )
+SALARY_BASE_SCORE = 2
 
 # 技能命中数 -> 得分
 SKILL_SCORE_BANDS = (

@@ -99,12 +99,14 @@ def _tag_for(word):
     return '数据开发'
 
 
-def salary_daily(row):
-    """把原单位薪资折算成日薪下限。"""
+def salary_daily(row, use_max=False):
+    """把原单位薪资折算成日薪；默认取下限，use_max=True 时取上限。"""
     salary_type = row.get('salary_type')
     low = row.get('salary_min')
     high = row.get('salary_max')
-    value = low if low is not None else high
+    value = high if use_max else low
+    if value is None:
+        value = low if use_max else high
     if value is None:
         return None
     if salary_type == '日':
@@ -172,7 +174,7 @@ def _salary_score(daily, floor):
     for threshold, score in R.SALARY_SCORE_BANDS:
         if ratio >= threshold:
             return score
-    return 0
+    return R.SALARY_BASE_SCORE
 
 
 def _skill_score(hits):
@@ -217,6 +219,7 @@ def evaluate(row, today):
     city_tier = row.get('city_tier') or 3
     degree_level = row.get('degree_level')
     daily = salary_daily(row)
+    daily_max = salary_daily(row, use_max=True)
     floor = salary_floor(row.get('city_name'))
     tag, dir_stage, dir_word = direction(row)
 
@@ -230,7 +233,8 @@ def evaluate(row, today):
         'salary_raw': row.get('salary_raw'),
         'salary_type': row.get('salary_type'),
         'salary_daily': daily,
-        'salary_ok': None if daily is None else (1 if daily >= floor else 0),
+        # 仅表示薪资上限是否达到参考底线，不参与是否通过的判断
+        'salary_ok': None if daily_max is None else (1 if daily_max >= floor else 0),
         'salary_unknown': 1 if daily is None else 0,
         'degree_level': degree_level,
         'degree_ok': None,
@@ -301,21 +305,13 @@ def evaluate(row, today):
                           % (days, R.MAX_DAYS_PER_WEEK))
         return result
 
-    # 3. 薪资
-    if daily is None:
-        reason = '薪资面议，需人工确认' if row.get('salary_type') == '面议' else '薪资无法折算，需人工确认'
-        result.update(needs_manual=1, reject_stage='manual', reject_reason=reason)
-        return result
-    if daily < floor:
-        result.update(reject_stage='hard',
-                      reject_reason='折算日薪 %.0f 低于底线 %d' % (daily, floor))
-        return result
+    # 3. 薪资只影响排序，不淘汰：面议、低于底线都继续评分
 
     # 4. 评分：只有走到这里才抽技能，避免给不投的岗位生成派生字段
     skills, hits = _skill_profile(row)
     result['skills_raw'] = ','.join(skills) or None
     result['skill_hits'] = hits
-    salary_score = _salary_score(daily, floor)
+    salary_score = _salary_score(daily_max, floor)
     company_score = _company_score(row.get('company_size_level'))
     city_score = _city_score(city_tier)
     skill_score = _skill_score(hits)
