@@ -37,7 +37,7 @@ CHAT_BUTTONS = (
 CHAT_INPUTS = (
     'css:.startchat-dialog textarea.input-area',
     'css:.startchat-dialog textarea',
-    '#chat-input',
+    'css:#chat-input',
     'css:.chat-input',
     'css:div[contenteditable="true"]',
     'tag:textarea',
@@ -151,6 +151,11 @@ def _input_value(ele):
         value = ele.value
     except Exception:
         value = ''
+    if not value:
+        try:
+            value = ele.text
+        except Exception:
+            value = ''
     return str(value or '').strip()
 
 
@@ -346,12 +351,33 @@ def apply_one(page, app, dry_run=False):
             return 'failed', '点击“立即沟通”失败'
     time.sleep(4)
 
+    greeting = (app.get('greeting_text') or '').strip() or default_greeting(app)
+    image_path = ensure_resume_image()
+
+    # 第一次点击通常只弹小窗；重新打开岗位页点“继续沟通”，进入完整聊天页
+    print('    进入完整聊天页发送招呼语和图片')
+    page.get(url)
+    time.sleep(PAGE_WAIT)
+    for _ in range(3):
+        reopen = find_chat_button(page)
+        if reopen and '继续' in (reopen.text or ''):
+            try:
+                reopen.click()
+            except Exception:
+                try:
+                    reopen.click(by_js=True)
+                except Exception:
+                    pass
+            time.sleep(4)
+            break
+        time.sleep(2)
+        page.refresh()
+
     input_ele = find_chat_input(page)
     if not input_ele:
         save_debug(page, app['job_key'], 'no_chat_input')
         return 'failed', '没有找到聊天输入框，可能被安全验证拦截'
 
-    greeting = (app.get('greeting_text') or '').strip() or default_greeting(app)
     if not fill_chat(page, input_ele, greeting):
         save_debug(page, app['job_key'], 'fill_failed')
         return 'failed', '招呼语输入失败'
@@ -385,7 +411,7 @@ def apply_one(page, app, dry_run=False):
     time.sleep(2.5)
     text = body_text(page)
     if greeting[:15] in text or any(marker in text for marker in SENT_MARKERS):
-        send_resume_image(page, ensure_resume_image())
+        send_resume_image(page, image_path)
         return 'greeted', None
 
     # 弹窗里的“发送”是 div，普通点击可能不触发，补一次 JS 点击
@@ -394,7 +420,7 @@ def apply_one(page, app, dry_run=False):
         time.sleep(2)
         text = body_text(page)
         if greeting[:15] in text:
-            send_resume_image(page, ensure_resume_image())
+            send_resume_image(page, image_path)
             return 'greeted', None
     except Exception:
         pass
