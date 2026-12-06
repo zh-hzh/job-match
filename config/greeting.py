@@ -48,7 +48,11 @@ def build_greeting(row):
     raw = row.get('skills_raw') or 'SQL、Python、Hive'
     parts = [s.strip() for s in raw.replace('，', ',').split(',') if s.strip()]
     skills = '、'.join(parts[:3]) if parts else 'SQL、Python、Hive'
-    return ('您好，我是%s，关注到贵司在%s招聘的「%s」实习岗位。'
+    hr = (row.get('hr_name') or '').strip()
+    hr_title = (row.get('hr_title') or '').strip()
+    # 优先称呼 HR 姓名（如“李先生”）；没有姓名时退回职位（如“招聘经理”）
+    hello = ('%s您好' % (hr or hr_title)) if (hr or hr_title) else '您好'
+    return ('%s，我是%s，关注到贵司在%s招聘的「%s」实习岗位。'
             '我熟悉 %s 等数据开发技能%s。'
             '方便的话想进一步沟通，简历我可以发您，谢谢！'
-            % (profile_intro(), city, title, skills, availability_text()))
+            % (hello, profile_intro(), city, title, skills, availability_text()))
