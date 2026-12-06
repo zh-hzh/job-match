@@ -305,13 +305,16 @@ def pending_applications(limit=3, app_id=None):
 
 
 def mark_application(app_id, status, error=None):
+    # 只回写仍在队列中的记录，避免覆盖用户运行期间的撤销/人工修改
     if status == '已投递':
         sql = ("UPDATE ads_application SET status = '已投递', error_msg = NULL, "
-               "applied_at = NOW(), last_action_at = NOW() WHERE id = %s")
+               "applied_at = NOW(), last_action_at = NOW() "
+               "WHERE id = %s AND status IN ('待投递', '待打招呼')")
         params = (app_id,)
     else:
         sql = ("UPDATE ads_application SET status = %s, error_msg = %s, "
-               "last_action_at = NOW() WHERE id = %s")
+               "last_action_at = NOW() "
+               "WHERE id = %s AND status IN ('待投递', '待打招呼')")
         params = (status, error, app_id)
     from common.db import execute
     execute(sql, params)

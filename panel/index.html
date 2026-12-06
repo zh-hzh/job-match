@@ -176,6 +176,10 @@ function toast(msg) {
   setTimeout(() => el.classList.remove('show'), 2200);
 }
 
+function scheduleRefresh() {
+  [10000, 25000, 50000].forEach(ms => setTimeout(refreshAll, ms));
+}
+
 function badge(status, text) {
   const map = {
     '待投递': 'b-blue', '待打招呼': 'b-blue', '已投递': 'b-green', '已打招呼': 'b-green', '失败': 'b-red',
@@ -349,8 +353,12 @@ async function confirmJob(platform, key) {
     });
     if (res.need_greeting) {
       showGreeting(res.greeting);
-    } else {
-      toast('已加入待投递，实习僧可直接投递');
+    }
+    if (res.auto_apply) {
+      toast('已确认，后台自动投递中，完成后会自动刷新');
+      scheduleRefresh();
+    } else if (!res.need_greeting) {
+      toast('已加入待投递，可手动运行 worker');
     }
     await refreshAll();
   } catch (e) { toast(e.message); }
@@ -396,8 +404,13 @@ async function revokeApplication(id) {
 
 async function retryApplication(id) {
   try {
-    await api(`/api/applications/${id}/retry`, { method: 'POST' });
-    toast('已重置为待处理');
+    const res = await api(`/api/applications/${id}/retry`, { method: 'POST' });
+    if (res.auto_apply) {
+      toast('已重新加入自动投递队列');
+      scheduleRefresh();
+    } else {
+      toast('已重置为待处理');
+    }
     await refreshAll();
   } catch (e) { toast(e.message); }
 }

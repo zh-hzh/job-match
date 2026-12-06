@@ -3,6 +3,11 @@
 
 from __future__ import annotations
 
+import os
+import queue
+import subprocess
+import sys
+import threading
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -15,7 +20,57 @@ from common.db import connect, execute, query
 from config.greeting import build_greeting
 
 BASE_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = BASE_DIR.parent
+AUTO_APPLY = (os.getenv('JOB_MATCH_AUTO_APPLY') or '1').strip().lower() not in ('0', 'false')
+APPLY_MODULES = {
+    'boss': 'process.run_boss_apply',
+    'shixiseng': 'process.run_shixiseng_apply',
+}
+
 app = FastAPI(title='Job Match ADS Panel')
+
+_apply_queue = queue.Queue()
+_apply_thread = None
+_apply_lock = threading.Lock()
+_apply_queued = set()
+
+
+def _apply_worker():
+    """后台串行执行投递，避免同一个浏览器 profile 被并发打开。"""
+    while True:
+        platform, app_id = _apply_queue.get()
+        try:
+            module = APPLY_MODULES.get(platform)
+            if not module:
+                continue
+            print('[auto-apply] 开始 %s id=%s' % (platform, app_id), flush=True)
+            subprocess.run(
+                [sys.executable, '-m', module, '--id', str(app_id)],
+                cwd=str(PROJECT_ROOT), timeout=900,
+            )
+            print('[auto-apply] 结束 %s id=%s' % (platform, app_id), flush=True)
+        except Exception as exc:
+            print('[auto-apply] 失败 %s id=%s: %s' % (platform, app_id, exc), flush=True)
+        finally:
+            with _apply_lock:
+                _apply_queued.discard(app_id)
+            _apply_queue.task_done()
+
+
+def enqueue_apply(platform, app_id):
+    """确认/重试后自动投递；返回是否已入队。"""
+    global _apply_thread
+    if not AUTO_APPLY or not app_id:
+        return False
+    with _apply_lock:
+        if app_id in _apply_queued:
+            return False
+        _apply_queued.add(app_id)
+        if _apply_thread is None or not _apply_thread.is_alive():
+            _apply_thread = threading.Thread(target=_apply_worker, daemon=True)
+            _apply_thread.start()
+    _apply_queue.put((platform, app_id))
+    return True
 
 
 class ConfirmBody(BaseModel):
@@ -122,6 +177,7 @@ def meta():
     return {
         'run': _serialize(run) if run else None,
         'application_counts': {r['status']: int(r['c']) for r in counts},
+        'auto_apply': AUTO_APPLY,
     }
 
 
@@ -166,10 +222,12 @@ def confirm(platform: str, job_key: str, body: ConfirmBody):
     greeting = build_greeting(row) if row['platform'] == 'boss' else None
     status = '待打招呼' if row['platform'] == 'boss' else '待投递'
     app_row = _write_application(row, status, body.note, greeting)
+    auto_apply = enqueue_apply(row['platform'], app_row['id'])
     return {
         'application': _serialize(app_row),
         'greeting': greeting,
         'need_greeting': row['platform'] == 'boss',
+        'auto_apply': auto_apply,
     }
 
 
@@ -268,4 +326,5 @@ def retry(app_id: int):
     )
     if not affected:
         raise HTTPException(status_code=400, detail='只有失败或已忽略的记录可以重试')
-    return {'ok': True}
+    auto_apply = enqueue_apply(rows[0]['platform'], app_id)
+    return {'ok': True, 'auto_apply': auto_apply}
