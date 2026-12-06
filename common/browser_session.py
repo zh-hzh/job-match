@@ -43,7 +43,16 @@ def open_url(profile_dir, port, url):
         try:
             from DrissionPage import Chromium
             browser = Chromium(addr_or_opts='127.0.0.1:%d' % port)
-            browser.new_tab(url)
+            tab = browser.new_tab(url)
+            # 切到新标签并把窗口带到前台，否则用户会觉得“点了没反应”
+            try:
+                tab.set.activate()
+            except Exception:
+                pass
+            try:
+                tab.set.window.max()
+            except Exception:
+                pass
             return True
         except Exception:
             pass
