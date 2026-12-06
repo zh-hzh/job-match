@@ -214,6 +214,75 @@ def _skill_profile(row):
     return skills, len(set(skills) & set(R.PROFILE_SKILLS))
 
 
+def _hard_section(jd):
+    """截取 JD 里的硬性要求段落，找不到返回空串。"""
+    text = jd or ''
+    start = -1
+    marker = ''
+    for m in R.HARD_SECTION_START:
+        pos = text.find(m)
+        if pos != -1 and (start == -1 or pos < start):
+            start, marker = pos, m
+    if start == -1:
+        return ''
+    end = len(text)
+    for m in R.HARD_SECTION_END:
+        pos = text.find(m, start + len(marker))
+        if pos != -1:
+            end = min(end, pos)
+    return text[start:end]
+
+
+def _skill_in(text_lower, skill):
+    """英文技能按词边界匹配，避免 Java 命中 JavaScript；中文按包含匹配。"""
+    s = skill.lower()
+    if s.isascii():
+        return re.search(r'(?<![a-z])%s(?![a-z])' % re.escape(s), text_lower) is not None
+    return s in text_lower
+
+
+def _line_is_optional(line, covered):
+    """判断这一行是否属于「可选/举例/多选一」，不算硬性缺口。"""
+    if '优先' in line and not any(w in line for w in ('熟练', '必须', '至少', '要求')):
+        return True
+    if not covered:
+        return False
+    # 「至少一门/一种/之一」或「A 或 B」且已覆盖其中一个
+    if re.search(r'至少[^，。；]{0,8}(一种|一门|之一|一个)', line) or '或' in line:
+        return True
+    # 「Hive、Spark、Flink 等」这类举例，已覆盖其中一部分
+    if '等' in line:
+        return True
+    return False
+
+
+def jd_hard_gaps(row):
+    """JD 硬性要求里出现、但技能栈没覆盖的关键项。"""
+    section = _hard_section(row.get('jd_text') or '')
+    if not section:
+        return []
+    gaps = []
+    for line in re.split(r'[\n；;。]', section):
+        if not line.strip():
+            continue
+        lower = line.lower()
+        covered = [s for s in R.HARD_COVERED_SKILLS if _skill_in(lower, s)]
+        if _line_is_optional(line, covered):
+            continue
+        for skill in R.HARD_GAP_PATTERNS:
+            if _skill_in(lower, skill):
+                gaps.append(skill)
+        for exp in R.HARD_EXP_PATTERNS:
+            if exp in line:
+                gaps.append(exp + '经验')
+        # 院校/学历按行判断，避免同一段里其它条件的「优先」把硬要求一起放过
+        if ('211' in line or '985' in line) and '优先' not in line:
+            gaps.append('211/985')
+        if ('硕士' in line or '研究生' in line) and '本科' not in line:
+            gaps.append('硕士及以上')
+    return list(dict.fromkeys(gaps))
+
+
 def evaluate(row, today):
     """返回 ads_job_eval 的一行 dict（不含 id/batch_date）。"""
     city_tier = row.get('city_tier') or 3
@@ -305,9 +374,16 @@ def evaluate(row, today):
                           % (days, R.MAX_DAYS_PER_WEEK))
         return result
 
-    # 3. 薪资只影响排序，不淘汰：面议、低于底线都继续评分
+    # 3. JD 硬性要求：技能栈没覆盖的关键项转人工，不直接投
+    gaps = jd_hard_gaps(row)
+    if gaps:
+        result.update(needs_manual=1, reject_stage='manual',
+                      reject_reason='JD硬性要求未覆盖：' + '、'.join(gaps))
+        return result
 
-    # 4. 评分：只有走到这里才抽技能，避免给不投的岗位生成派生字段
+    # 4. 薪资只影响排序，不淘汰：面议、低于底线都继续评分
+
+    # 5. 评分：只有走到这里才抽技能，避免给不投的岗位生成派生字段
     skills, hits = _skill_profile(row)
     result['skills_raw'] = ','.join(skills) or None
     result['skill_hits'] = hits
