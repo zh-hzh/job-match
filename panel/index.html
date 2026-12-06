@@ -195,6 +195,22 @@ async function api(url, options) {
   return data;
 }
 
+// 岗位链接统一用自动化 profile 的浏览器打开，和投递共用登录 cookie
+async function openJob(event, url) {
+  event.preventDefault();
+  try {
+    await api('/api/open-job', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({url}),
+    });
+    return false;
+  } catch (err) {
+    window.open(url, '_blank', 'noreferrer');
+    return false;
+  }
+}
+
 function renderMeta() {
   const m = state.meta;
   const run = m && m.run;
@@ -265,7 +281,7 @@ function renderJobs() {
            <button class="btn small" data-action="skip" data-platform="${esc(j.platform)}" data-key="${esc(j.job_key)}">跳过</button>
          </div>`;
     const title = j.url
-      ? `<a class="title" href="${esc(j.url)}" target="_blank" rel="noreferrer">${esc(j.title)}</a>`
+      ? `<a class="title" href="${esc(j.url)}" target="_blank" rel="noreferrer" onclick="return openJob(event, this.href)">${esc(j.title)}</a>`
       : `<span class="title">${esc(j.title)}</span>`;
     return `<tr>
       <td class="num">${j.rank_no || '-'}</td>
@@ -301,7 +317,7 @@ function renderHistory() {
       actions.push(`<button class="btn small" data-action="view" data-id="${a.id}">查看招呼语</button>`);
     }
     const title = a.url
-      ? `<a class="title" href="${esc(a.url)}" target="_blank" rel="noreferrer">${esc(a.title)}</a>`
+      ? `<a class="title" href="${esc(a.url)}" target="_blank" rel="noreferrer" onclick="return openJob(event, this.href)">${esc(a.title)}</a>`
       : `<span class="title">${esc(a.title)}</span>`;
     return `<tr>
       <td class="nowrap">${esc(a.updated_at || a.created_at || '')}</td>

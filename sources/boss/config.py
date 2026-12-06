@@ -25,6 +25,8 @@ if _browser:
 co.no_imgs(False)
 co.set_argument('--user-data-dir', USER_DATA_DIR)
 co.set_argument('--disable-blink-features=AutomationControlled')
+# 固定调试端口：面板/采集/投递都接同一个浏览器，共用一份登录 cookie
+co.set_local_port(9222)
 
 MAX_PAGES = 10
 SLEEP_PAGE = 1.5

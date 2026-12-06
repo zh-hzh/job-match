@@ -65,6 +65,7 @@ FORM_DEFAULTS = {
 
 
 def make_page():
+    """固定 9223 端口：已有浏览器时 DrissionPage 会自动复用，登录态共享。"""
     os.makedirs(USER_DATA_DIR, exist_ok=True)
     co = ChromiumOptions()
     browser = find_chrome_browser()
@@ -480,10 +481,7 @@ def run(limit=3, app_id=None, dry_run=False):
         if not dry_run:
             notify('实习僧投递完成', '成功 %d，失败 %d' % (success, failed))
     finally:
-        try:
-            page.quit()
-        except Exception:
-            pass
+        print('浏览器保持打开，下次运行复用登录态')
 
 
 def login():
@@ -491,10 +489,7 @@ def login():
     try:
         return ensure_login(page)
     finally:
-        try:
-            page.quit()
-        except Exception:
-            pass
+        print('浏览器保持打开，下次运行复用登录态')
 
 
 def inspect(limit=1, app_id=None, click=False):
@@ -529,8 +524,5 @@ def inspect(limit=1, app_id=None, click=False):
         save_debug(page, app['job_key'], 'inspect')
         print('调试文件已保存到 %s' % DEBUG_DIR)
     finally:
-        try:
-            page.quit()
-        except Exception:
-            pass
+        print('浏览器保持打开，下次运行复用登录态')
 

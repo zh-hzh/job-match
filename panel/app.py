@@ -11,11 +11,15 @@ import threading
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from common.browser_session import (
+    BOSS_PORT, BOSS_PROFILE, SHIXISENG_PORT, SHIXISENG_PROFILE, open_url,
+)
 from common.db import connect, execute, query
 from config.greeting import build_greeting
 
@@ -79,6 +83,26 @@ class ConfirmBody(BaseModel):
 
 class FailBody(BaseModel):
     error_msg: str | None = None
+
+
+class OpenJobBody(BaseModel):
+    url: str
+
+
+@app.post('/api/open-job')
+def open_job(body: OpenJobBody):
+    """用自动化 profile 的浏览器打开岗位，和投递共用同一份登录 cookie。"""
+    url = (body.url or '').strip()
+    host = urlparse(url).netloc.lower()
+    if host.endswith('zhipin.com'):
+        profile, port = BOSS_PROFILE, BOSS_PORT
+    elif host.endswith('shixiseng.com'):
+        profile, port = SHIXISENG_PROFILE, SHIXISENG_PORT
+    else:
+        raise HTTPException(status_code=400, detail='不支持的岗位链接')
+    if not open_url(profile, port, url):
+        raise HTTPException(status_code=500, detail='没有找到可用的浏览器')
+    return {'ok': True}
 
 
 def _latest_run():

@@ -269,10 +269,7 @@ def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None):
             for job in jobs:
                 _crawl_detail(page, job, keyword, city, batch_id, stats, job_type)
     finally:
-        try:
-            page.quit()
-        except Exception:
-            pass
+        print('浏览器保持打开，下次采集复用登录态')
 
     print('\nBOSS 采集完成：%s' % stats)
     return batch_id, stats

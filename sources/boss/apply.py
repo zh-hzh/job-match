@@ -53,6 +53,7 @@ SENT_MARKERS = ('发送成功', '消息已发送')
 
 
 def make_page():
+    """固定 9222 端口：已有浏览器时 DrissionPage 会自动复用，登录态共享。"""
     return WebPage(chromium_options=co)
 
 
@@ -489,10 +490,7 @@ def run(limit=3, app_id=None, dry_run=False):
         if not dry_run:
             notify('BOSS 打招呼完成', '成功 %d，失败 %d' % (success, failed))
     finally:
-        try:
-            page.quit()
-        except Exception:
-            pass
+        print('浏览器保持打开，下次运行复用登录态')
 
 
 def login():
@@ -500,10 +498,7 @@ def login():
     try:
         return ensure_login(page)
     finally:
-        try:
-            page.quit()
-        except Exception:
-            pass
+        print('浏览器保持打开，下次运行复用登录态')
 
 
 def inspect(limit=1, app_id=None):
@@ -527,7 +522,4 @@ def inspect(limit=1, app_id=None):
         save_debug(page, app['job_key'], 'inspect')
         print('调试文件已保存到 %s' % DEBUG_DIR)
     finally:
-        try:
-            page.quit()
-        except Exception:
-            pass
+        print('浏览器保持打开，下次运行复用登录态')
