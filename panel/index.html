@@ -113,7 +113,6 @@
     <button data-tab="handled">已处理</button>
     <button data-tab="history">已完成</button>
     <button data-tab="ignored">已忽略</button>
-    <button data-tab="stats">采集统计</button>
   </div>
 
   <div class="toolbar" id="jobToolbar">
@@ -151,20 +150,6 @@
       </table>
     </div>
   </div>
-
-  <div class="card" id="statsCard" hidden>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>批次</th><th>平台</th><th>抓取</th><th>去重岗位</th><th>重复</th>
-            <th>新增</th><th>更新</th><th>失效</th><th>失败请求</th><th>耗时</th>
-          </tr>
-        </thead>
-        <tbody id="statsBody"></tbody>
-      </table>
-    </div>
-  </div>
 </div>
 
 <div class="modal" id="modal" hidden>
@@ -182,7 +167,7 @@
 <div class="toast" id="toast"></div>
 
 <script>
-const state = { tab: 'todo', jobFilter: 'all', meta: null, jobs: [], history: [], stats: [] };
+const state = { tab: 'todo', jobFilter: 'all', meta: null, jobs: [], history: [] };
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
@@ -380,41 +365,9 @@ async function loadHistory() {
   renderHistory();
 }
 
-async function loadStats() {
-  const data = await api('/api/crawl-stats');
-  state.stats = data.items || [];
-  renderStats();
-}
-
-function renderStats() {
-  const body = document.getElementById('statsBody');
-  if (!state.stats.length) {
-    body.innerHTML = '<tr><td colspan="10"><div class="empty">还没有采集批次</div></td></tr>';
-    return;
-  }
-  body.innerHTML = state.stats.map(s => {
-    const dur = s.duration_seconds == null
-      ? '-' : `${Math.floor(s.duration_seconds / 60)}m${s.duration_seconds % 60}s`;
-    return `<tr>
-      <td class="muted">${esc(s.batch_id)}</td>
-      <td>${esc(s.platform)}</td>
-      <td class="num">${s.raw_rows}</td>
-      <td class="num">${s.unique_jobs}</td>
-      <td class="num">${s.duplicate_rows}</td>
-      <td class="num">${s.new_jobs}</td>
-      <td class="num">${s.updated_jobs}</td>
-      <td class="num">${s.invalid_jobs}</td>
-      <td class="num">${s.failed_requests}</td>
-      <td class="muted">${dur}</td>
-    </tr>`;
-  }).join('');
-}
-
 async function refreshAll() {
   try {
-    const tasks = [loadMeta(), loadJobs(), loadHistory()];
-    if (state.tab === 'stats') tasks.push(loadStats());
-    await Promise.all(tasks);
+    await Promise.all([loadMeta(), loadJobs(), loadHistory()]);
   } catch (e) {
     toast(e.message);
   }
@@ -522,14 +475,10 @@ document.querySelectorAll('.tabs button').forEach(btn => {
     state.tab = btn.dataset.tab;
     configureChips();
     const isHistory = state.tab === 'history' || state.tab === 'ignored';
-    const isStats = state.tab === 'stats';
-    document.getElementById('jobCard').hidden = isHistory || isStats;
-    document.getElementById('jobToolbar').hidden = isHistory || isStats;
+    document.getElementById('jobCard').hidden = isHistory;
+    document.getElementById('jobToolbar').hidden = isHistory;
     document.getElementById('historyCard').hidden = !isHistory;
-    document.getElementById('statsCard').hidden = !isStats;
-    if (isStats) await loadStats();
-    else if (isHistory) await loadHistory();
-    else await loadJobs();
+    if (isHistory) await loadHistory(); else await loadJobs();
   };
 });
 

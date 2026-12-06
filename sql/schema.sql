@@ -355,25 +355,25 @@ CREATE TABLE IF NOT EXISTS ads_application (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='ADS投递记录';
 
 -- ------------------------------------------------------------
--- 9. 采集批次统计
---    每个 (batch_id, platform) 一行，由 run_dwd 结束时计算：
---    抓取条数、去重岗位、重复、新增、更新、失效、失败请求、耗时。
+-- 9. 采集运行统计
+--    一次连续采集（矩阵里的所有关键词/城市）算一行，由 run_dwd 结束时计算。
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS ads_crawl_stat (
-  batch_id          VARCHAR(32) NOT NULL COMMENT '采集批次号',
+  run_id            VARCHAR(32) NOT NULL COMMENT '采集运行号（按批次时间聚合）',
   platform          VARCHAR(16) NOT NULL COMMENT '平台 boss/shixiseng',
   crawl_date        DATE        NOT NULL COMMENT '采集日期',
+  batch_count       INT         NOT NULL DEFAULT 0 COMMENT '本次运行包含的关键词/城市批次数',
   raw_rows          INT         NOT NULL DEFAULT 0 COMMENT '抓取到的岗位行数（含重复）',
   unique_jobs       INT         NOT NULL DEFAULT 0 COMMENT '去重后的岗位数',
   duplicate_rows    INT         NOT NULL DEFAULT 0 COMMENT '重复行数 = raw_rows - unique_jobs',
   new_jobs          INT         NOT NULL DEFAULT 0 COMMENT '首次出现的岗位数',
   updated_jobs      INT         NOT NULL DEFAULT 0 COMMENT '之前出现过、本次再次出现的岗位数',
-  invalid_jobs      INT         NOT NULL DEFAULT 0 COMMENT '本批次岗位中当前已失效的数量',
+  invalid_jobs      INT         NOT NULL DEFAULT 0 COMMENT '本次岗位中当前已失效的数量',
   failed_requests   INT         NOT NULL DEFAULT 0 COMMENT '失败的请求数',
-  duration_seconds  INT         NULL COMMENT '批次耗时（秒）',
+  duration_seconds  INT         NULL COMMENT '本次运行耗时（秒）',
   started_at        DATETIME    NULL COMMENT '最早抓取时间',
   finished_at       DATETIME    NULL COMMENT '最晚抓取时间',
   created_at        DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (batch_id, platform),
+  PRIMARY KEY (run_id, platform),
   KEY idx_crawl_stat_date (crawl_date)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='采集批次统计';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='采集运行统计';

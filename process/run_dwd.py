@@ -346,15 +346,16 @@ SNAPSHOT_SYNC_SQL = """
 
 STAT_SQL = """
     INSERT INTO ads_crawl_stat
-      (batch_id, platform, crawl_date, raw_rows, unique_jobs, duplicate_rows,
-       new_jobs, updated_jobs, invalid_jobs, failed_requests, duration_seconds,
-       started_at, finished_at)
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+      (run_id, platform, crawl_date, batch_count, raw_rows, unique_jobs,
+       duplicate_rows, new_jobs, updated_jobs, invalid_jobs, failed_requests,
+       duration_seconds, started_at, finished_at)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     ON DUPLICATE KEY UPDATE
-      crawl_date = VALUES(crawl_date), raw_rows = VALUES(raw_rows),
-      unique_jobs = VALUES(unique_jobs), duplicate_rows = VALUES(duplicate_rows),
-      new_jobs = VALUES(new_jobs), updated_jobs = VALUES(updated_jobs),
-      invalid_jobs = VALUES(invalid_jobs), failed_requests = VALUES(failed_requests),
+      crawl_date = VALUES(crawl_date), batch_count = VALUES(batch_count),
+      raw_rows = VALUES(raw_rows), unique_jobs = VALUES(unique_jobs),
+      duplicate_rows = VALUES(duplicate_rows), new_jobs = VALUES(new_jobs),
+      updated_jobs = VALUES(updated_jobs), invalid_jobs = VALUES(invalid_jobs),
+      failed_requests = VALUES(failed_requests),
       duration_seconds = VALUES(duration_seconds),
       started_at = VALUES(started_at), finished_at = VALUES(finished_at)
 """
@@ -365,7 +366,7 @@ def upsert_job(row):
 
 
 def build_crawl_stats():
-    """按采集批次汇总抓取/去重/新增/更新/失效，写入 ads_crawl_stat。"""
+    """把连续采集的多个关键词/城市批次合并成一次运行，写入 ads_crawl_stat。"""
     batches = query("""
         SELECT batch_id, platform, MIN(fetched_at) AS started_at,
                MAX(fetched_at) AS finished_at,
@@ -373,23 +374,42 @@ def build_crawl_stats():
         FROM ods_crawl_log
         WHERE fetched_at >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)
         GROUP BY batch_id, platform
-        ORDER BY started_at
+        ORDER BY platform, started_at
     """)
-    tables = {'boss': 'ods_boss_job', 'shixiseng': 'ods_shixiseng_job'}
-    count = 0
+    # 同一平台连续批次间隔超过 2 小时，视为新的一次采集
+    sessions = []
+    current = None
     for b in batches:
-        table = tables.get(b['platform'])
-        if not table or not b['started_at']:
+        if not b['started_at']:
             continue
+        if (current is None or b['platform'] != current['platform']
+                or (b['started_at'] - current['finished_at']).total_seconds() > 7200):
+            current = {'platform': b['platform'], 'batches': [],
+                       'started_at': b['started_at'],
+                       'finished_at': b['finished_at'], 'failed_requests': 0}
+            sessions.append(current)
+        current['batches'].append(b['batch_id'])
+        current['finished_at'] = max(current['finished_at'], b['finished_at'])
+        current['failed_requests'] += int(b['failed_requests'] or 0)
+
+    tables = {'boss': 'ods_boss_job', 'shixiseng': 'ods_shixiseng_job'}
+    execute("DELETE FROM ads_crawl_stat WHERE crawl_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)")
+    count = 0
+    for s in sessions:
+        table = tables.get(s['platform'])
+        if not table or not s['batches']:
+            continue
+        marks = ','.join(['%s'] * len(s['batches']))
+        params = tuple(s['batches'])
         agg = query(f"""
             SELECT COUNT(*) AS raw_rows, COUNT(DISTINCT o.job_key) AS unique_jobs
             FROM {table} o
             JOIN ods_crawl_log l ON l.id = o.crawl_log_id
-            WHERE l.batch_id = %s AND l.platform = %s
-        """, (b['batch_id'], b['platform']))[0]
+            WHERE l.platform = %s AND l.batch_id IN ({marks})
+        """, (s['platform'],) + params)[0]
         if not agg['raw_rows']:
             continue
-        batch_date = b['started_at'].date()
+        batch_date = s['started_at'].date()
         quality = query(f"""
             SELECT
               SUM(d.first_seen_date = %s) AS new_jobs,
@@ -399,22 +419,21 @@ def build_crawl_stats():
             WHERE d.platform = %s AND d.job_key IN (
               SELECT o.job_key FROM {table} o
               JOIN ods_crawl_log l ON l.id = o.crawl_log_id
-              WHERE l.batch_id = %s AND l.platform = %s
+              WHERE l.platform = %s AND l.batch_id IN ({marks})
             )
-        """, (batch_date, batch_date, b['platform'], b['batch_id'], b['platform']))[0]
-        duration = None
-        if b['finished_at'] and b['started_at']:
-            duration = int((b['finished_at'] - b['started_at']).total_seconds())
+        """, (batch_date, batch_date, s['platform'], s['platform']) + params)[0]
+        duration = int((s['finished_at'] - s['started_at']).total_seconds())
+        run_id = 'run_' + s['started_at'].strftime('%Y%m%d_%H%M')
         execute(STAT_SQL, (
-            b['batch_id'], b['platform'], batch_date,
+            run_id, s['platform'], batch_date, len(s['batches']),
             agg['raw_rows'], agg['unique_jobs'],
             agg['raw_rows'] - agg['unique_jobs'],
             int(quality['new_jobs'] or 0), int(quality['updated_jobs'] or 0),
-            int(quality['invalid_jobs'] or 0), int(b['failed_requests'] or 0),
-            duration, b['started_at'], b['finished_at'],
+            int(quality['invalid_jobs'] or 0), s['failed_requests'],
+            duration, s['started_at'], s['finished_at'],
         ))
         count += 1
-    print(f"ads_crawl_stat 写入 {count} 个批次")
+    print(f"ads_crawl_stat 写入 {count} 次采集运行")
 
 
 def main():
