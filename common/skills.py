@@ -44,6 +44,8 @@ SKILL_ALIASES = {
     'PowerBI': ['power bi', 'powerbi'],
     'Tableau': ['tableau'],
     'FineBI': ['finebi', '帆软'],
+    'Superset': ['superset'],
+    'Excel': ['excel'],
     '数据仓库': ['数仓', '数据仓库', '离线数仓', '实时数仓', '湖仓'],
 }
 

@@ -5,24 +5,39 @@
 调整规则时递增 RULE_VERSION，便于对比不同批次的结果。
 """
 
-RULE_VERSION = 'ads-v6'
+RULE_VERSION = 'ads-v9'
 
 # 薪资底线（元/天）：上海 200，其他城市 100
 # 仅作为排序参考，不再作为筛选门槛
 SHANGHAI_DAILY_FLOOR = 200
 DEFAULT_DAILY_FLOOR = 100
 
-# 用于技能匹配的目标技能栈；按自己的简历调整
-PROFILE_SKILLS = (
-    'SQL', 'Python', 'Hive', 'Spark', 'Hadoop', 'ETL', '数据仓库',
+# 技术栈分梯队：核心=能独立干活，熟悉=项目里用过，了解=学过概念
+# 评分按梯队加权；招呼语只写核心+熟悉，避免把“了解”说成“熟悉”
+PROFILE_SKILL_TIERS = (
+    ('核心', ('SQL', '数据仓库')),
+    ('熟悉', ('Python', 'ETL', 'MySQL', 'Hive', 'Spark', 'Hadoop', 'HDFS', 'DolphinScheduler')),
+    ('了解', ('Flink', 'HBase', 'Kafka', 'Doris', 'Java', 'Superset', 'Pandas', 'NumPy', 'Linux', 'Excel')),
 )
+PROFILE_SKILLS = tuple(s for _, skills in PROFILE_SKILL_TIERS for s in skills)
+# 技能按梯队加权（核心 15、熟悉 8、了解 4），总分封顶 45，是权重最大的一项
+SKILL_TIER_SCORES = {'核心': 15, '熟悉': 8, '了解': 4}
+GREETING_SKILL_TIERS = ('核心', '熟悉')
 
-# 标题方向：先判负向，再判正向，避免「数据分析」被当成数据岗
+# 标题方向：先判强噪声，再看次方向，最后判分析类噪声
 # 届别不放在这里：24–27 届需要区分「仅限」和「优先」，单独判断
-NEGATIVE_TITLE_PATTERNS = (
+STRONG_NEGATIVE_TITLE_PATTERNS = (
     '算法', '视觉', '前端', '后端', '测试', '运维', '运营', '销售', '市场',
-    '设计', '标注', '分析师', '数据分析', '分析', '产品经理', '产品运营', '产品',
+    '设计', '标注', '产品经理', '产品运营', '产品',
     '硬件', '嵌入式', '实施', '售前', '售后', '客服', '兼职',
+)
+# 分析类标题词：先看是否属于次方向，不属于才按噪声拒绝
+ANALYSIS_TITLE_PATTERNS = ('数据分析', '分析师', '分析')
+NEGATIVE_TITLE_PATTERNS = STRONG_NEGATIVE_TITLE_PATTERNS + ANALYSIS_TITLE_PATTERNS
+
+# 次方向：只看标题，命中后转人工确认，不自动投；不做 JD 兜底，避免把采集/评测岗也拉进来
+SECONDARY_TITLE_PATTERNS = (
+    '数据科学', '数据处理', '商业分析', 'BI', '报表', '数据实习生',
 )
 
 # 届别：目标是 2028 届；明确限 24–27 届才排除，写「27届优先/均可/及以后」转人工
@@ -67,14 +82,6 @@ SALARY_SCORE_BANDS = (
 )
 SALARY_BASE_SCORE = 3
 
-# 技能命中数 -> 得分（占 45 分，是权重最大的一项）
-SKILL_SCORE_BANDS = (
-    (4, 45),
-    (3, 36),
-    (2, 24),
-    (1, 12),
-)
-
 # JD 硬性要求段落：出现在这里的技能/条件会被当作“必须满足”
 HARD_SECTION_START = (
     '硬性要求', '必须满足', '任职资格', '任职要求', '岗位要求', '任职条件',
@@ -100,8 +107,10 @@ OFFTARGET_STRONG_PATTERNS = (
     'ETL', '数仓', '数据仓库', 'Spark', 'Flink', 'Hive', 'Kafka', '离线',
 )
 
-# 判断“是否给了可接受的其他选项”时，算作已覆盖的技能
-HARD_COVERED_SKILLS = PROFILE_SKILLS + ('MySQL', 'Linux', 'Excel')
+# 硬性要求只把“核心/熟悉”算作已覆盖；“了解”的技能不算，避免硬门槛被轻易放过
+HARD_COVERED_SKILLS = tuple(
+    skill for tier, skills in PROFILE_SKILL_TIERS if tier in ('核心', '熟悉') for skill in skills
+) + ('Linux', 'Excel')
 
 # HR 活跃度关键词 -> 得分
 HR_ACTIVE_SCORES = (

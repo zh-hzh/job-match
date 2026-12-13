@@ -231,8 +231,12 @@ async function openJob(event, url, platform, jobKey) {
 function renderMeta() {
   const m = state.meta;
   const run = m && m.run;
+  const pool = (m && m.pool) || {};
+  const poolTotal = Number(pool.total || 0);
+  const poolPassed = Number(pool.passed || 0);
+  const poolManual = Number(pool.manual || 0);
   document.getElementById('runInfo').textContent = run
-    ? `最新运行 ${run.run_id} · 批次 ${run.batch_date} · 共 ${run.total} 个岗位`
+    ? `最新运行 ${run.run_id} · 待处理 ${poolTotal} 条（通过 ${poolPassed} / 待确认 ${poolManual}）`
     : '还没有评估结果';
   const counts = (m && m.application_counts) || {};
   const applied = Number(counts['已投递'] || 0);
@@ -241,9 +245,9 @@ function renderMeta() {
   const pendingGreet = Number(counts['待打招呼'] || 0);
   const failed = Number(counts['失败'] || 0);
   const cards = [
-    ['评估岗位', run ? run.total : 0],
-    ['通过', run ? run.passed : 0],
-    ['待确认', run ? run.manual : 0],
+    ['待处理岗位', poolTotal],
+    ['通过', poolPassed],
+    ['待确认', poolManual],
     ['待投递', pending],
     ['待打招呼', pendingGreet],
     ['已投递', applied],
@@ -536,6 +540,14 @@ document.getElementById('modal').addEventListener('click', ev => {
 });
 
 refreshAll();
+
+// 实时模式：每 8 秒刷新当前页，新岗位评估完会自动出现
+setInterval(() => {
+  if (document.visibilityState !== 'visible') return;
+  if (!document.getElementById('modal').hidden) return;
+  const isHistory = state.tab === 'history' || state.tab === 'ignored';
+  (isHistory ? loadHistory() : loadJobs()).catch(() => {});
+}, 8000);
 </script>
 </body>
 </html>

@@ -82,11 +82,16 @@ def _resume_pending_apply():
     """面板重启后把仍处于待投递/待打招呼的记录重新入队，避免队列丢失后卡住。"""
     if not AUTO_APPLY:
         return
-    rows = query("""
-        SELECT id, platform FROM ads_application
-        WHERE status IN ('待投递', '待打招呼')
-        ORDER BY id
-    """)
+    try:
+        rows = query("""
+            SELECT id, platform FROM ads_application
+            WHERE status IN ('待投递', '待打招呼')
+            ORDER BY id
+        """)
+    except Exception as e:
+        # 数据库暂时没起来时不要让整个面板启动失败，页面里会提示具体错误
+        print('[panel] 启动恢复跳过：%s' % e, flush=True)
+        return
     for row in rows:
         enqueue_apply(row['platform'], row['id'])
 
@@ -133,12 +138,42 @@ def _latest_run():
     return rows[0] if rows else None
 
 
-def _eval_row(run_id, platform, job_key):
+def _latest_eval(platform, job_key):
+    """取该岗位最新一次评估，不限定 run，保证跨批次未处理岗位仍能确认。"""
     rows = query("""
-        SELECT * FROM ads_job_eval
-        WHERE run_id = %s AND platform = %s AND job_key = %s
-    """, (run_id, platform, job_key))
+        SELECT e.*, j.jd_text, j.hr_gender
+        FROM ads_job_eval e
+        LEFT JOIN dwd_job j
+          ON j.platform = e.platform AND j.job_key = e.job_key
+        WHERE e.platform = %s AND e.job_key = %s
+        ORDER BY e.created_at DESC, e.id DESC
+        LIMIT 1
+    """, (platform, job_key))
     return rows[0] if rows else None
+
+
+def _pool_counts():
+    """待处理池：每个岗位取最新评估，排除已有投递记录的岗位。"""
+    rows = query("""
+        WITH latest AS (
+          SELECT e.platform, e.job_key, e.pass_flag, e.needs_manual,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY e.platform, e.job_key
+                   ORDER BY e.created_at DESC, e.id DESC
+                 ) AS rn
+          FROM ads_job_eval e
+        )
+        SELECT COUNT(*) AS total,
+               COALESCE(SUM(l.pass_flag = 1), 0) AS passed,
+               COALESCE(SUM(l.needs_manual = 1), 0) AS manual
+        FROM latest l
+        LEFT JOIN ads_application a
+          ON a.platform = l.platform AND a.job_key = l.job_key
+        WHERE l.rn = 1
+          AND (l.pass_flag = 1 OR l.needs_manual = 1)
+          AND a.id IS NULL
+    """)
+    return rows[0] if rows else {'total': 0, 'passed': 0, 'manual': 0}
 
 
 def _application(platform, job_key):
@@ -209,11 +244,17 @@ def index():
 @app.get('/api/meta')
 def meta():
     run = _latest_run()
+    pool = _pool_counts()
     counts = query(
         'SELECT status, COUNT(*) AS c FROM ads_application GROUP BY status'
     )
     return {
         'run': _serialize(run) if run else None,
+        'pool': {
+            'total': int(pool['total'] or 0),
+            'passed': int(pool['passed'] or 0),
+            'manual': int(pool['manual'] or 0),
+        },
         'application_counts': {r['status']: int(r['c']) for r in counts},
         'auto_apply': AUTO_APPLY,
     }
@@ -224,11 +265,10 @@ def jobs(filter: str = 'todo', run_id: str | None = None):
     run = _latest_run()
     if not run:
         return {'run': None, 'items': []}
-    if not run_id:
-        run_id = run['run_id']
 
-    where = ['e.run_id = %s', '(e.pass_flag = 1 OR e.needs_manual = 1)']
-    params = [run_id]
+    # 每个岗位只取最新一次评估；不按 run 过滤，未处理的旧岗位不会因为
+    # 新 run 出现而从面板消失。
+    where = ['l.rn = 1', '(l.pass_flag = 1 OR l.needs_manual = 1)']
     if filter == 'todo':
         where.append('a.id IS NULL')
     elif filter == 'handled':
@@ -236,25 +276,30 @@ def jobs(filter: str = 'todo', run_id: str | None = None):
         where.append("a.status IN ('待投递', '待打招呼', '失败')")
 
     rows = query("""
-        SELECT e.*, a.id AS application_id, a.status AS application_status,
+        WITH latest AS (
+          SELECT e.*,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY e.platform, e.job_key
+                   ORDER BY e.created_at DESC, e.id DESC
+                 ) AS rn
+          FROM ads_job_eval e
+        )
+        SELECT l.*, a.id AS application_id, a.status AS application_status,
                a.greeting_text, a.applied_at, a.error_msg
-        FROM ads_job_eval e
+        FROM latest l
         LEFT JOIN ads_application a
-          ON a.platform = e.platform AND a.job_key = e.job_key
+          ON a.platform = l.platform AND a.job_key = l.job_key
         WHERE %s
-        ORDER BY e.pass_flag DESC, e.needs_manual ASC, e.rank_no ASC, e.score DESC
-    """ % ' AND '.join(where), tuple(params))
+        ORDER BY l.pass_flag DESC, l.needs_manual ASC, l.score DESC, l.created_at DESC
+    """ % ' AND '.join(where))
     return {'run': _serialize(run), 'items': [_serialize(r) for r in rows]}
 
 
 @app.post('/api/jobs/{platform}/{job_key}/confirm')
 def confirm(platform: str, job_key: str, body: ConfirmBody):
-    run = _latest_run()
-    if not run:
-        raise HTTPException(status_code=404, detail='没有评估结果')
-    row = _eval_row(run['run_id'], platform, job_key)
+    row = _latest_eval(platform, job_key)
     if not row:
-        raise HTTPException(status_code=404, detail='最新评估中没有该岗位')
+        raise HTTPException(status_code=404, detail='没有该岗位的评估结果')
     if not (row['pass_flag'] == 1 or row['needs_manual'] == 1):
         raise HTTPException(status_code=400, detail='该岗位未通过筛选')
     greeting = build_greeting(row) if row['platform'] == 'boss' else None
@@ -271,12 +316,9 @@ def confirm(platform: str, job_key: str, body: ConfirmBody):
 
 @app.post('/api/jobs/{platform}/{job_key}/skip')
 def skip(platform: str, job_key: str, body: ConfirmBody):
-    run = _latest_run()
-    if not run:
-        raise HTTPException(status_code=404, detail='没有评估结果')
-    row = _eval_row(run['run_id'], platform, job_key)
+    row = _latest_eval(platform, job_key)
     if not row:
-        raise HTTPException(status_code=404, detail='最新评估中没有该岗位')
+        raise HTTPException(status_code=404, detail='没有该岗位的评估结果')
     app_row = _write_application(row, '已忽略', body.note, None)
     return {'application': _serialize(app_row)}
 
