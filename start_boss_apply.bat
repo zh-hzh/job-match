@@ -1,4 +1,7 @@
 @echo off
+chcp 65001 >nul
 cd /d %~dp0
-D:\Python312\python.exe -m process.run_boss_apply --limit 1
+set "PY=%~dp0.venv\Scripts\python.exe"
+if not exist "%PY%" set "PY=python"
+"%PY%" -m process.run_boss_apply --limit 1
 pause

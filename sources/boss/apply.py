@@ -343,11 +343,12 @@ def mark_application(app_id, status, error=None):
 
 
 def default_greeting(app):
+    """历史记录没有 greeting_text 时的兜底：不写具体技能，避免夸大。"""
     text = '您好，我是%s。' % profile_intro()
     avail = availability_text()
     if avail:
         text += avail + '。'
-    text += '熟悉 SQL、Python、Spark、Hive 等数据开发技能，和岗位要求比较匹配。'
+    text += '有数据相关的学习和实践经历，和岗位方向比较匹配。'
     text += '方便的话把简历发您看看？'
     return text
 

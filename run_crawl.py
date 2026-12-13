@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""采集入口：先支持实习僧，BOSS 后续接入。"""
+"""采集入口：支持 BOSS / 实习僧，可只采集或直接解析进 ODS。"""
 
 import argparse
 import sys
@@ -9,6 +9,12 @@ from process.parse_boss import parse_batch as parse_boss_batch
 from process.parse_shixiseng import parse_batch as parse_shixiseng_batch
 from sources.boss.crawler import crawl as crawl_boss
 from sources.shixiseng.crawler import crawl as crawl_shixiseng
+
+try:
+    sys.stdout.reconfigure(line_buffering=True)
+    sys.stderr.reconfigure(line_buffering=True)
+except Exception:
+    pass
 
 
 def main(argv=None):

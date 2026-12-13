@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """实习僧自动投递：读 ads_application 的待投递记录，打开详情页点“投个简历”。
 
-实习僧不需要打招呼，点击“投个简历”后按页面弹窗选择默认简历并确认。
+实习僧不需要打招呼，点击“投个简历”后按页面弹窗选择简历并确认。
+弹窗里优先选附件简历，找不到附件选项时才保留页面默认的在线简历。
 页面改版时只改下面的选择器常量。
 """
 
@@ -40,6 +41,8 @@ APPLY_BUTTONS = (
 )
 DELIVER_DIALOG = 'css:.deliver-dialog-box'
 DIALOG_SELECTORS = (
+    'css:.deliver-dialog-box',
+    'css:.common-deliver__content',
     'css:.el-dialog',
     'css:.el-message-box',
     'css:.modal',
@@ -195,19 +198,66 @@ def input_value(page, ele):
         return ''
 
 
-def pick_resume(page):
-    """弹窗默认会选中一份简历；若都没选中就点第一份，避免确认按钮不可用。"""
+def _resume_checked(block):
+    """区块右侧 radio 图是 radio-choosed.png 时表示已选中；radio-choose.png 是未选中。"""
     try:
-        if page.ele('css:.user-resume .right-item__img img[src*="radio-choosed"]', timeout=1):
-            return True
-        for img in page.eles('css:.user-resume .right-item__img img', timeout=1):
-            if 'radio-choose' in (img.attr('src') or ''):
-                img.click()
-                time.sleep(0.3)
-                return True
+        img = block.ele('css:.right-item__img img', timeout=0.3)
+        return 'choosed' in ((img.attr('src') or '') if img else '')
     except Exception:
-        pass
-    return True
+        return False
+
+
+def pick_resume(page, timeout=6.0):
+    """弹窗里必须选中“附件简历”，选不到就返回 False 中止投递。
+
+    已投出的简历在实习僧撤不回，所以宁可投失败，也不能默认用在线简历。
+    两个坑：① 弹窗容器先出现、简历区块后渲染，要轮询等；
+    ② radio 图标常被遮挡，点它无效，改为点左侧标签文字。
+    """
+    try:
+        target = None
+        end = time.time() + timeout
+        while time.time() < end and not target:
+            for block in page.eles('css:.user-resume', timeout=0.5):
+                left = block.ele('css:.user-resume__left', timeout=0.3)
+                label = (left.text or '').strip() if left else ''
+                if '附件' in label:
+                    target = (block, label)
+                    break
+            if not target:
+                time.sleep(0.3)
+
+        if not target:
+            print('    选择简历：未找到附件简历区块')
+            return False
+
+        block, label = target
+        if _resume_checked(block):
+            print('    选择简历：%s（已是选中状态）' % label)
+            return True
+
+        for ele in (block.ele('css:.user-resume__left', timeout=0.5), block):
+            if not ele:
+                continue
+            try:
+                ele.click()
+            except Exception:
+                try:
+                    ele.click(by_js=True)
+                except Exception:
+                    continue
+            end = time.time() + 2
+            while time.time() < end:
+                if _resume_checked(block):
+                    print('    选择简历：%s（已选中）' % label)
+                    return True
+                time.sleep(0.2)
+
+        print('    选择简历：%s 点击后未选中' % label)
+        return False
+    except Exception as exc:
+        print('    [警告] 选择简历失败：%s' % exc)
+        return False
 
 
 def fill_delivery_form(page):
@@ -421,11 +471,20 @@ def apply_one(page, app, dry_run=False):
         if '完善' in dialog_text and '简历' in dialog_text:
             save_debug(page, app['job_key'], 'need_english_resume')
             return 'failed', '该岗位要求完善中英文简历'
-        pick_resume(page)
+        if not pick_resume(page):
+            save_debug(page, app['job_key'], 'no_attachment_resume')
+            return 'failed', '没找到附件简历，已中止投递（避免投出在线简历）'
         fill_delivery_form(page)
     elif not opened:
         save_debug(page, app['job_key'], 'no_dialog')
         return 'failed', '点击后没有出现投递弹窗'
+    else:
+        # 弹窗打开了但没匹配到已知结构，简历选择照样要执行，
+        # 否则会按页面默认的在线简历投出去。
+        if not pick_resume(page):
+            save_debug(page, app['job_key'], 'no_attachment_resume')
+            return 'failed', '没找到附件简历，已中止投递（避免投出在线简历）'
+        fill_delivery_form(page)
 
     label = click_confirm(page, dialogs)
     if not label:

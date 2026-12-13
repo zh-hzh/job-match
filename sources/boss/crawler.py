@@ -8,9 +8,10 @@ from urllib.parse import quote
 
 from DrissionPage import WebPage
 
+from common.browser_session import focus_browser
 from common.raw_store import log_request, new_batch_id, save_raw
 from .config import (
-    LOGIN_TIMEOUT, MAX_PAGES, SLEEP_DETAIL, SLEEP_PAGE, co, resolve_city,
+    LOGIN_TIMEOUT, MAX_PAGES, SLEEP_DETAIL, SLEEP_PAGE, USER_DATA_DIR, co, resolve_city,
 )
 
 LIST_API = 'zpgeek/search/joblist.json'
@@ -70,13 +71,14 @@ def _ensure_login(page):
         return True
 
     print('  [!] 未检测到登录，请在打开的浏览器中扫码（最长等 %d 秒）'
-          % LOGIN_TIMEOUT)
+          % LOGIN_TIMEOUT, flush=True)
+    focus_browser(USER_DATA_DIR, wait=2)
     start = time.time()
     while time.time() - start < LOGIN_TIMEOUT:
         time.sleep(3)
         try:
             if _logged_in(page) and not _need_login(page):
-                print('  [OK] 登录成功')
+                print('  [OK] 登录成功', flush=True)
                 return True
         except Exception:
             pass
@@ -106,6 +108,10 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None,
 
     url = ('https://www.zhipin.com/web/geek/jobs?city=%s&query=%s'
            % (city_code, quote(keyword)))
+    # 搜实习时必须带上求职类型，否则返回结果九成是社招全职，
+    # 实习岗会被挤到十几页之后，详情队列也凑不满。
+    if job_type == '实习':
+        url += '&jobType=4'
     print('\nBOSS 列表：%s / %s（city=%s）' % (keyword, city, city_code))
 
     jobs = []
@@ -257,10 +263,12 @@ def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None):
         'jobs': 0,
     }
 
+    print('  [browser] 连接/启动 BOSS 自动化浏览器（9222）...', flush=True)
     page = WebPage(chromium_options=co)
+    print('  [browser] 已连接，检查登录状态...', flush=True)
     try:
         if not _ensure_login(page):
-            print('  ❌ 登录未完成，停止采集')
+            print('  ❌ 登录未完成，停止采集', flush=True)
             return batch_id, stats
 
         jobs = _collect_list(page, keyword, city, limit, batch_id, stats, job_type,
@@ -269,7 +277,7 @@ def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None):
             for job in jobs:
                 _crawl_detail(page, job, keyword, city, batch_id, stats, job_type)
     finally:
-        print('浏览器保持打开，下次采集复用登录态')
+        print('浏览器保持打开，下次采集复用登录态', flush=True)
 
     print('\nBOSS 采集完成：%s' % stats)
     return batch_id, stats

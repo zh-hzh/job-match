@@ -29,6 +29,8 @@ SHIXISENG_PROFILE = os.getenv(
     'SHIXISENG_USER_DATA_DIR',
     os.path.join(ROOT, 'data', 'browser', 'shixiseng_user_data'),
 )
+# 调试实例复用同一个浏览器，标签页只增不减时 Edge 会吃满内存，这里限制上限
+MAX_TABS = int(os.getenv('JOB_MATCH_MAX_TABS', '6'))
 
 
 def debug_alive(port):
@@ -100,6 +102,31 @@ def focus_browser(profile_dir, wait=0):
         time.sleep(0.5)
 
 
+def trim_tabs(browser, keep=None):
+    """标签页超过上限时关掉最早打开的，保留当前活动页；失败不影响打开链接。"""
+    keep = MAX_TABS if keep is None else keep
+    try:
+        tabs = browser.get_tabs()
+    except Exception:
+        return 0
+    if len(tabs) <= keep:
+        return 0
+    try:
+        active = browser.latest_tab.tab_id
+    except Exception:
+        active = None
+    closed = 0
+    for tab in tabs[:len(tabs) - keep]:
+        try:
+            if active and tab.tab_id == active:
+                continue
+            tab.close()
+            closed += 1
+        except Exception:
+            continue
+    return closed
+
+
 def open_url(profile_dir, port, url):
     """用指定 profile 打开链接；已有实例时只新开标签页，并把窗口切到前台。"""
     os.makedirs(profile_dir, exist_ok=True)
@@ -116,6 +143,9 @@ def open_url(profile_dir, port, url):
                 tab.set.window.max()
             except Exception:
                 pass
+            closed = trim_tabs(browser)
+            if closed:
+                print('[browser] 关闭 %d 个旧标签页，保留最近 %d 个' % (closed, MAX_TABS))
             focus_browser(profile_dir)
             return True
         except Exception:
