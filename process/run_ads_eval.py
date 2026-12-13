@@ -297,6 +297,35 @@ def jd_hard_gaps(row):
     return list(dict.fromkeys(gaps))
 
 
+def jd_degree_gap(row):
+    """JD 明确写“硕士及以上”且不是“优先/加分/在读”时，视为学历硬门槛不满足。
+
+    BOSS 的结构化学历字段由 HR 手选，常与正文矛盾（选“本科”、正文写“硕士及以上”），
+    所以硬门槛不能只看 degree_level。
+    """
+    for line in re.split(r'[\n；;。]', row.get('jd_text') or ''):
+        for marker in ('硕士', '研究生'):
+            pos = line.find(marker)
+            if pos == -1:
+                continue
+            # 只看 marker 所在的那一小句，避免同句后面的“优先”把硬要求放过
+            end = len(line)
+            for sep in '，,；;、':
+                idx = line.find(sep, pos)
+                if idx != -1:
+                    end = min(end, idx)
+            tail = line[pos:end]
+            head = line[max(0, pos - 4):pos]
+            if any(k in tail for k in ('优先', '加分', '放宽', '在读', '或', '本科')):
+                continue
+            if '或' in head:
+                continue
+            if any(k in tail for k in ('及以上', '以上', '起', '仅限', '要求')) \
+                    or '要求' in head or '仅限' in head:
+                return True
+    return False
+
+
 def jd_school_gap(row):
     """JD 明确要求 211/985 且不是“优先/加分”时，视为院校硬门槛不满足。"""
     for line in re.split(r'[\n；;。]', row.get('jd_text') or ''):
@@ -386,6 +415,9 @@ def evaluate(row, today):
         return result
     if degree_level is None:
         result.update(needs_manual=1, reject_stage='manual', reject_reason='学历未知，需人工确认')
+        return result
+    if jd_degree_gap(row):
+        result.update(reject_stage='hard', reject_reason='JD 要求硕士及以上')
         return result
     deadline = row.get('deadline')
     if deadline and deadline < today:
