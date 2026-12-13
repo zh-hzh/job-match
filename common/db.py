@@ -1,19 +1,54 @@
 # -*- coding: utf-8 -*-
 """MySQL 连接与基础操作。"""
 
+import subprocess
+import sys
+import time
 from contextlib import contextmanager
 
 import pymysql
 
 from .config import MYSQL
 
+WSL_MYSQL_START = ['wsl.exe', '-d', 'Ubuntu', '-u', 'root', '-e',
+                   'systemctl', 'start', 'mysql']
+
+
+def _start_wsl_mysql():
+    """Windows 侧按需拉起 WSL 里的 MySQL。
+
+    WSL 空闲会自动退出，连带 MySQL 一起停。这里在连不上时叫醒一次，
+    比让 WSL 常驻省资源；非 Windows 或 WSL 未安装时静默失败。
+    """
+    if sys.platform != 'win32':
+        return False
+    try:
+        subprocess.run(WSL_MYSQL_START, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                       timeout=60, check=False)
+        return True
+    except Exception:
+        return False
+
 
 def connect():
-    return pymysql.connect(
-        cursorclass=pymysql.cursors.DictCursor,
-        autocommit=False,
-        **MYSQL,
-    )
+    try:
+        return pymysql.connect(
+            cursorclass=pymysql.cursors.DictCursor,
+            autocommit=False,
+            **MYSQL,
+        )
+    except pymysql.err.OperationalError as exc:
+        # 2003 = 连不上，通常是 WSL 睡了；其它错误照常抛出
+        if exc.args[0] != 2003 or not _start_wsl_mysql():
+            raise
+        print('[db] MySQL 未响应，已尝试启动 WSL 中的 MySQL，等待 5 秒重连')
+        time.sleep(5)
+        return pymysql.connect(
+            cursorclass=pymysql.cursors.DictCursor,
+            autocommit=False,
+            **MYSQL,
+        )
 
 
 def execute(sql, params=None):
