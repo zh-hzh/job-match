@@ -8,10 +8,11 @@
 
 from __future__ import annotations
 
+import argparse
 import re
 from datetime import date
 
-from common.db import execute, query
+from common.db import execute, executemany, query, stream_query
 
 
 # ------------------------------------------------------------
@@ -259,30 +260,64 @@ def _build_row(platform, merged, first_seen, last_seen, last_crawl_log_id):
     }
 
 
+def _build_group(group, platform):
+    """把同一个 job_key 的多天 ODS 行合并成一行 DWD。"""
+    group.sort(key=lambda r: (r.get('crawl_date') or date.min, r.get('id') or 0))
+    merged = {'platform': platform, 'job_key': group[0]['job_key']}
+    for row in group:
+        for key, value in row.items():
+            if key in ('id', 'crawl_log_id', 'crawl_date', 'platform', 'job_key'):
+                continue
+            if value is not None and value != '':
+                merged[key] = value
+    dates = [r['crawl_date'] for r in group if r.get('crawl_date')]
+    return _build_row(
+        platform,
+        merged,
+        min(dates) if dates else None,
+        max(dates) if dates else None,
+        group[-1].get('crawl_log_id'),
+    )
+
+
 def merge_platform(rows, platform):
     groups = {}
     for row in rows:
         groups.setdefault(row['job_key'], []).append(row)
+    return [_build_group(g, platform) for g in groups.values()]
 
-    result = []
-    for job_key, group in groups.items():
-        group.sort(key=lambda r: (r.get('crawl_date') or date.min, r.get('id') or 0))
-        merged = {'platform': platform, 'job_key': job_key}
-        for row in group:
-            for key, value in row.items():
-                if key in ('id', 'crawl_log_id', 'crawl_date', 'platform', 'job_key'):
-                    continue
-                if value is not None and value != '':
-                    merged[key] = value
-        dates = [r['crawl_date'] for r in group if r.get('crawl_date')]
-        result.append(_build_row(
-            platform,
-            merged,
-            min(dates) if dates else None,
-            max(dates) if dates else None,
-            group[-1].get('crawl_log_id'),
-        ))
-    return result
+
+def iter_merged(rows, platform):
+    """流式版 merge_platform：要求 rows 已按 job_key 排序，内存只留一组。"""
+    group = []
+    for row in rows:
+        if group and row['job_key'] != group[0]['job_key']:
+            yield _build_group(group, platform)
+            group = []
+        group.append(row)
+    if group:
+        yield _build_group(group, platform)
+
+
+def merge_existing(new_row, old_row):
+    """增量更新时保留今天没抓到的字段和首次出现日期。"""
+    if not old_row:
+        return new_row
+    for key, value in old_row.items():
+        if key in ('id', 'platform', 'job_key', 'first_seen_date',
+                   'last_seen_date', 'is_active', 'last_crawl_log_id'):
+            continue
+        if (new_row.get(key) is None or new_row.get(key) == '') and value not in (None, ''):
+            new_row[key] = value
+    if old_row.get('first_seen_date'):
+        if (not new_row.get('first_seen_date')
+                or old_row['first_seen_date'] < new_row['first_seen_date']):
+            new_row['first_seen_date'] = old_row['first_seen_date']
+    if old_row.get('last_seen_date'):
+        if (not new_row.get('last_seen_date')
+                or old_row['last_seen_date'] > new_row['last_seen_date']):
+            new_row['last_seen_date'] = old_row['last_seen_date']
+    return new_row
 
 
 # ------------------------------------------------------------
@@ -365,6 +400,18 @@ def upsert_job(row):
     execute(JOB_SQL, tuple(row.get(c) for c in JOB_COLUMNS))
 
 
+def upsert_jobs(rows, batch_size=500):
+    """批量写入，攒够一批提交一次，避免每行都新建连接。"""
+    pending = []
+    for row in rows:
+        pending.append(tuple(row.get(c) for c in JOB_COLUMNS))
+        if len(pending) >= batch_size:
+            executemany(JOB_SQL, pending)
+            pending = []
+    if pending:
+        executemany(JOB_SQL, pending)
+
+
 def build_crawl_stats():
     """把连续采集的多个关键词/城市批次合并成一次运行，写入 ads_crawl_stat。"""
     batches = query("""
@@ -436,34 +483,63 @@ def build_crawl_stats():
     print(f"ads_crawl_stat 写入 {count} 次采集运行")
 
 
-def main():
-    boss = query(
-        "SELECT j.*, l.job_type_param FROM ods_boss_job j "
-        "LEFT JOIN ods_crawl_log l ON l.id = j.crawl_log_id "
-        "ORDER BY j.job_key, j.crawl_date, j.id"
-    )
-    shixiseng = query(
-        "SELECT j.*, l.job_type_param FROM ods_shixiseng_job j "
-        "LEFT JOIN ods_crawl_log l ON l.id = j.crawl_log_id "
-        "ORDER BY j.job_key, j.crawl_date, j.id"
-    )
+ODS_TABLES = {'boss': 'ods_boss_job', 'shixiseng': 'ods_shixiseng_job'}
 
+
+def refresh_platform(platform, full=False):
+    """按 job_key 顺序流式读 ODS、合并后批量写 dwd_job，返回写入岗位数。"""
+    date_filter = "" if full else "WHERE j.crawl_date = CURDATE() "
+    sql = (
+        "SELECT j.*, l.job_type_param FROM %s j "
+        "LEFT JOIN ods_crawl_log l ON l.id = j.crawl_log_id " % ODS_TABLES[platform]
+        + date_filter +
+        "ORDER BY j.job_key, j.crawl_date, j.id"
+    )
+    existing = {}
+    if not full:
+        existing = {
+            r['job_key']: r
+            for r in query("SELECT * FROM dwd_job WHERE platform = %s", (platform,))
+        }
+
+    counter = {'n': 0}
+
+    def merged_rows():
+        with stream_query(sql) as cur:
+            for row in iter_merged(cur, platform):
+                counter['n'] += 1
+                yield merge_existing(row, existing.get(row['job_key']))
+
+    upsert_jobs(merged_rows())
+    print(f"[{platform}] 写入 {counter['n']} 个岗位")
+    return counter['n']
+
+
+def main(full=False):
     total = 0
-    for platform, rows in (('boss', boss), ('shixiseng', shixiseng)):
-        for row in merge_platform(rows, platform):
-            upsert_job(row)
-            total += 1
+    for platform in ('boss', 'shixiseng'):
+        total += refresh_platform(platform, full=full)
 
     execute(SNAPSHOT_SQL)
+    # 增量模式不会重新计算未出现在今天的岗位，这里统一把 7 天没再出现的岗位置为失效
+    execute(
+        "UPDATE dwd_job SET is_active = 0 "
+        "WHERE is_active = 1 AND last_seen_date < CURDATE() - INTERVAL 7 DAY"
+    )
     # 同日重跑时，已从活跃变为失效的岗位也要同步掉，避免快照残留旧状态
     execute(SNAPSHOT_SYNC_SQL)
 
     active = query("SELECT COUNT(*) AS c FROM dwd_job WHERE is_active = 1")[0]['c']
     snap = query("SELECT COUNT(*) AS c FROM dwd_job_snapshot WHERE snapshot_date = CURDATE()")[0]['c']
-    print(f"dwd_job 写入 {total} 个岗位，活跃 {active} 个")
+    print(f"dwd_job 写入 {total} 个岗位，活跃 {active} 个"
+          + ("（全量重建）" if full else "（仅今天新入库）"))
     print(f"dwd_job_snapshot 今日 {snap} 行")
     build_crawl_stats()
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--full', action='store_true',
+                        help='全量重建；默认只处理今天新入库的 ODS，避免历史越积越慢')
+    args = parser.parse_args()
+    main(full=args.full)

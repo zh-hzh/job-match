@@ -1,0 +1,254 @@
+# -*- coding: utf-8 -*-
+"""每日流水线：采集 → DWD → ADS，可选自动打开面板。
+
+常用：
+  python run_daily.py                    # 全量采集 + DWD + ADS
+  python run_daily.py --skip-crawl       # 只跑 DWD + ADS（当天已经采集过）
+  python run_daily.py --realtime         # 边采集边增量评估
+  python run_daily.py --realtime --panel # 实时增量 + 采集前打开复核面板
+  python run_daily.py --panel            # 跑完自动打开复核面板
+  python run_daily.py --keywords 数据开发,ETL --cities 上海,杭州
+  python run_daily.py --dry-run          # 只打印要执行的命令，不真正跑
+
+说明：
+- 采集矩阵和手动跑 run_crawl.py 完全一致，默认 9 个关键词 × 6 个城市/全国 × 两个平台。
+- 数据库中 WSL MySQL 未启动时，脚本会尝试拉起并常驻 WSL，避免采集途中 MySQL 停掉。
+- 每条采集失败不会中断整体流程，最后统一汇总失败项。
+- `--realtime` 只做增量评估和面板刷新，不会自动投递。
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import time
+import webbrowser
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+PY = sys.executable
+
+DEFAULT_KEYWORDS = (
+    '数据开发', '大数据开发', '数仓开发', '数据仓库', '数据工程',
+    '数据平台', '数据应用开发', '数据研发', 'ETL',
+)
+DEFAULT_CITIES = ('上海', '杭州', '南京', '苏州', '徐州', '全国')
+
+
+def _split(value, default):
+    if not value:
+        return list(default)
+    return [p.strip() for p in value.replace('，', ',').split(',') if p.strip()]
+
+
+def run(cmd, env=None, dry_run=False):
+    """执行一条命令并实时转发输出，返回退出码；dry_run 时只打印。"""
+    print('\n$ ' + ' '.join(str(c) for c in cmd), flush=True)
+    if dry_run:
+        return 0
+    child_env = os.environ.copy()
+    child_env['PYTHONUNBUFFERED'] = '1'
+    child_env['PYTHONIOENCODING'] = 'utf-8'
+    if env:
+        child_env.update(env)
+    # 用管道显式接管子进程输出，避免 PyCharm 控制台句柄无效时子进程
+    # 在启动阶段报 init_sys_streams: can't initialize sys standard streams。
+    proc = subprocess.Popen(
+        cmd, cwd=str(ROOT), env=child_env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding='utf-8', errors='replace', bufsize=1,
+    )
+    try:
+        if proc.stdout:
+            for line in proc.stdout:
+                print(line, end='', flush=True)
+    except KeyboardInterrupt:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        raise
+    return proc.wait()
+
+
+def db_ok():
+    try:
+        from common.db import query
+        query('SELECT 1')
+        return True
+    except Exception:
+        return False
+
+
+def keep_wsl(distro, dry_run=False):
+    """起一个 sleep 进程占住 WSL，避免采集途中 Ubuntu 自动退出。"""
+    if dry_run:
+        return
+    try:
+        subprocess.Popen(
+            ['wsl', '-d', distro, '-u', 'root', '-e', 'sleep', '86400'],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        pass
+
+
+def ensure_mysql(distro, dry_run=False):
+    if dry_run:
+        return True
+    # 先占住 WSL：即使 MySQL 已经启动，没有常驻进程时 WSL 也会在空闲后退出，
+    # 采集途中 MySQL 会跟着停掉。
+    keep_wsl(distro)
+    if db_ok():
+        return True
+    print('[db] MySQL 未连通，尝试启动 WSL(%s) 里的 MySQL...' % distro, flush=True)
+    try:
+        subprocess.run(
+            ['wsl', '-d', distro, '-u', 'root', '-e', 'bash', '-lc',
+             'systemctl start mysql'],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        pass
+    keep_wsl(distro)
+    for _ in range(30):
+        time.sleep(1)
+        if db_ok():
+            print('[db] MySQL 已连通', flush=True)
+            return True
+    print('[db] MySQL 仍连不上，请先打开 Ubuntu 执行: sudo systemctl start mysql；'
+          '仍失败执行 wsl --shutdown 后重试', flush=True)
+    return False
+
+
+def crawl(keywords, cities, boss_limit, sx_limit, max_pages, distro, dry_run=False):
+    """按 城市 × 关键词 × 平台 跑采集，返回失败列表。"""
+    total = len(keywords) * len(cities) * 2
+    done = 0
+    failures = []
+
+    def one(platform, city, keyword):
+        nonlocal done
+        done += 1
+        name = 'BOSS' if platform == 'boss' else '实习僧'
+        print('\n[%d/%d] %s / %s %s' % (done, total, city, keyword, name), flush=True)
+        cmd = [PY, str(ROOT / 'run_crawl.py'), '--platform', platform,
+               '--keyword', keyword, '--city', city, '--job-type', '实习', '--parse']
+        if platform == 'boss':
+            cmd += ['--limit', str(boss_limit)]
+        else:
+            cmd += ['--limit', str(sx_limit), '--max-pages', str(max_pages)]
+        rc = run(cmd, dry_run=dry_run)
+        if rc != 0 and not dry_run and not db_ok():
+            print('[db] 连接断开，重启 MySQL 后重试当前批次', flush=True)
+            ensure_mysql(distro)
+            rc = run(cmd)
+        if rc != 0:
+            failures.append((platform, city, keyword, rc))
+
+    for city in cities:
+        for keyword in keywords:
+            one('boss', city, keyword)
+            one('shixiseng', city, keyword)
+    return failures
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='每日流水线：采集 → DWD → ADS')
+    parser.add_argument('--keywords', help='逗号分隔，默认内置 9 个')
+    parser.add_argument('--cities', help='逗号分隔，默认 上海,杭州,南京,苏州,徐州,全国')
+    parser.add_argument('--boss-limit', type=int, default=10, help='BOSS 每个组合的详情上限')
+    parser.add_argument('--sx-limit', type=int, default=20, help='实习僧每页条数')
+    parser.add_argument('--max-pages', type=int, default=3, help='实习僧最大页数')
+    parser.add_argument('--skip-crawl', action='store_true', help='跳过采集')
+    parser.add_argument('--skip-dwd', action='store_true', help='跳过 DWD')
+    parser.add_argument('--skip-ads', action='store_true', help='跳过 ADS')
+    parser.add_argument('--realtime', action='store_true',
+                        help='实时增量评估：采集继续跑，后台按新批次增量出分')
+    parser.add_argument('--poll', type=int, default=6, help='实时模式轮询间隔秒数，默认 6')
+    parser.add_argument('--panel', action='store_true',
+                        help='自动打开复核面板；实时模式在采集开始前打开')
+    parser.add_argument('--no-wsl', action='store_true', help='不自动拉起 WSL MySQL')
+    parser.add_argument('--dry-run', action='store_true', help='只打印命令，不执行')
+    parser.add_argument('--wsl-distro', default=os.getenv('JOB_MATCH_WSL_DISTRO', 'Ubuntu'),
+                        help='WSL 发行版名称，默认 Ubuntu')
+    args = parser.parse_args(argv)
+
+    keywords = _split(args.keywords, DEFAULT_KEYWORDS)
+    cities = _split(args.cities, DEFAULT_CITIES)
+    started = time.time()
+
+    if not args.no_wsl:
+        keep_wsl(args.wsl_distro, dry_run=args.dry_run)
+        if not ensure_mysql(args.wsl_distro, dry_run=args.dry_run):
+            return 2
+
+    realtime = None
+    realtime_enabled = args.realtime and not args.dry_run
+    panel_opened = False
+    if realtime_enabled:
+        from process.realtime_eval import RealtimeEvaluator
+        run_id = 'rt_' + datetime.now().strftime('%Y%m%d')
+        realtime = RealtimeEvaluator(run_id, poll_seconds=args.poll)
+        realtime.start()
+        print('[实时] 评估线程已启动，run_id=%s' % run_id, flush=True)
+        if args.panel:
+            from process.run_ads_eval import open_panel
+            open_panel()
+            panel_opened = True
+            print('[panel] 复核面板已打开，采集过程中新岗位会自动出现', flush=True)
+        else:
+            print('[实时] 如需边跑边确认，先运行 start_panel.bat，或加 --panel', flush=True)
+
+    failures = []
+    if not args.skip_crawl:
+        failures = crawl(keywords, cities, args.boss_limit, args.sx_limit,
+                         args.max_pages, args.wsl_distro, dry_run=args.dry_run)
+        print('\n采集完成：失败 %d 个组合' % len(failures), flush=True)
+        for item in failures:
+            print('  失败: %s / %s / %s (exit=%s)' % item, flush=True)
+
+    if realtime:
+        total, passed = realtime.stop()
+        print('[实时] 收尾：共评估 %d 个岗位，通过 %d' % (total, passed), flush=True)
+
+    if not args.skip_dwd:
+        if run([PY, '-m', 'process.run_dwd'], dry_run=args.dry_run) != 0:
+            print('[dwd] 执行失败，后续 ADS 可能读到旧数据', flush=True)
+
+    if realtime_enabled:
+        print('[实时] 已跳过全量 ADS（实时线程已增量写入）', flush=True)
+        if args.panel and not panel_opened:
+            from process.run_ads_eval import open_panel
+            open_panel()
+    elif not args.skip_ads:
+        env = os.environ.copy()
+        env['JOB_MATCH_AUTO_PANEL'] = '1' if args.panel else '0'
+        if run([PY, '-m', 'process.run_ads_eval'], env=env,
+               dry_run=args.dry_run) != 0:
+            print('[ads] 执行失败，请查看上方报错', flush=True)
+
+    if args.panel and args.skip_ads and not realtime_enabled:
+        print('\n启动复核面板 http://127.0.0.1:8000', flush=True)
+        subprocess.Popen(
+            [PY, '-m', 'uvicorn', 'panel.app:app', '--host', '127.0.0.1', '--port', '8000'],
+            cwd=str(ROOT),
+        )
+        webbrowser.open('http://127.0.0.1:8000')
+
+    print('\n全部结束，用时 %.1f 分钟' % ((time.time() - started) / 60), flush=True)
+    return 1 if failures else 0
+
+
+if __name__ == '__main__':
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding='utf-8', errors='replace')
+        except (AttributeError, ValueError, OSError):
+            pass
+    sys.exit(main() or 0)

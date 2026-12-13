@@ -128,13 +128,24 @@ def salary_floor(city_name):
 def direction(row):
     """返回 (direction_tag, matched_stage, matched_word)。"""
     title = row.get('title') or ''
-    negative = _match_first(R.NEGATIVE_TITLE_PATTERNS, title)
-    if negative:
-        return '噪声', 'title', negative
+    # 强噪声优先：产品/运营/测试等，即使标题带“数据”也先排除
+    strong = _match_first(R.STRONG_NEGATIVE_TITLE_PATTERNS, title)
+    if strong:
+        return '噪声', 'title', strong
 
     positive = _match_first(R.POSITIVE_TITLE_PATTERNS, title)
     if positive:
         return _tag_for(positive), 'title', positive
+
+    # 次方向只按标题判断：数据分析/数据科学/数据处理，转人工而不是直接放行
+    secondary = _match_first(R.SECONDARY_TITLE_PATTERNS, title)
+    if secondary:
+        return '数据分析', 'title', secondary
+
+    # 剩下的“分析师/分析”仍按噪声处理
+    analysis = _match_first(R.ANALYSIS_TITLE_PATTERNS, title)
+    if analysis:
+        return '噪声', 'title', analysis
 
     # 标题本身必须带数据语义，才允许用 JD 兜底，避免 Java/机器学习等岗位
     # 因为 JD 里顺带提到 ETL 或数仓而被放行。
@@ -177,11 +188,14 @@ def _salary_score(daily, floor):
     return R.SALARY_BASE_SCORE
 
 
-def _skill_score(hits):
-    for threshold, score in R.SKILL_SCORE_BANDS:
-        if hits >= threshold:
-            return score
-    return 0
+def _skill_score(matched):
+    """按技术栈梯队加权：核心 15、熟悉 8、了解 4，封顶 45。"""
+    if not matched:
+        return 0
+    score = 0
+    for tier, skills in R.PROFILE_SKILL_TIERS:
+        score += R.SKILL_TIER_SCORES[tier] * len(set(skills) & matched)
+    return min(score, R.MAX_SKILL_SCORE)
 
 
 def _freshness_score(last_seen, today):
@@ -207,11 +221,11 @@ def _hr_score(hr_active):
 
 
 def _skill_profile(row):
-    """通过筛选后才调用：平台标签优先，空时从 JD 抽取，返回规范名和命中数。"""
+    """通过筛选后才调用：平台标签优先，空时从 JD 抽取，返回规范名和命中集合。"""
     skills = extract_skills(row.get('skills_raw') or '')
     if not skills:
         skills = extract_skills(row.get('jd_text') or '')
-    return skills, len(set(skills) & set(R.PROFILE_SKILLS))
+    return skills, set(skills) & set(R.PROFILE_SKILLS)
 
 
 def _hard_section(jd):
@@ -382,6 +396,11 @@ def evaluate(row, today):
     if dir_stage == 'title' and tag == '噪声':
         result.update(reject_stage='direction', reject_reason='标题命中「%s」' % dir_word)
         return result
+    # 次方向（数据分析/数据科学/数据处理）：转人工，不自动投
+    if tag == '数据分析':
+        result.update(needs_manual=1, reject_stage='manual',
+                      reject_reason='次方向「%s」，需人工确认' % dir_word)
+        return result
     if tag == '未知':
         result.update(reject_stage='direction', reject_reason='标题和 JD 均未命中数据开发方向')
         return result
@@ -426,13 +445,13 @@ def evaluate(row, today):
     # 4. 薪资只影响排序，不淘汰：面议、低于底线都继续评分
 
     # 5. 评分：只有走到这里才抽技能，避免给不投的岗位生成派生字段
-    skills, hits = _skill_profile(row)
+    skills, matched = _skill_profile(row)
     result['skills_raw'] = ','.join(skills) or None
-    result['skill_hits'] = hits
+    result['skill_hits'] = len(matched)
     salary_score = _salary_score(daily_max, floor)
     company_score = _company_score(row.get('company_size_level'))
     city_score = _city_score(city_tier)
-    skill_score = _skill_score(hits)
+    skill_score = _skill_score(matched)
     fresh_score = _freshness_score(row.get('last_seen_date'), today)
     hr_score = _hr_score(row.get('hr_active'))
     result['score'] = round(
