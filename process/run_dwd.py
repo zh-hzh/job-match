@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 from datetime import date
 
@@ -515,17 +516,38 @@ def refresh_platform(platform, full=False):
     return counter['n']
 
 
+def crawled_today(platform, min_rows=500):
+    """今天该平台是否真的采到了数据。
+
+    采集失败时会话可能只写入几十行甚至 0 行，这种情况不能据此判定岗位失效，
+    否则会把仍然在线的岗位当成下架清理掉。
+    """
+    table = 'ods_%s_job' % platform
+    rows = query("SELECT COUNT(*) AS c FROM %s WHERE crawl_date = CURDATE()" % table)
+    return int(rows[0]['c']) >= min_rows
+
+
 def main(full=False):
     total = 0
     for platform in ('boss', 'shixiseng'):
         total += refresh_platform(platform, full=full)
 
     execute(SNAPSHOT_SQL)
-    # 增量模式不会重新计算未出现在今天的岗位，这里统一把 7 天没再出现的岗位置为失效
-    execute(
-        "UPDATE dwd_job SET is_active = 0 "
-        "WHERE is_active = 1 AND last_seen_date < CURDATE() - INTERVAL 7 DAY"
-    )
+    # 增量模式不会重新计算未出现在今天的岗位，这里统一把 N 天没再出现的岗位置为失效。
+    # 但只有当天采集正常跑过的平台才敢判定：否则“没采到”会被误当成“岗位下架”。
+    inactive_days = int(os.getenv('JOB_MATCH_INACTIVE_DAYS', '7'))
+    health = {p: crawled_today(p) for p in ('boss', 'shixiseng')}
+    alive = [p for p, ok in health.items() if ok]
+    if alive:
+        execute(
+            "UPDATE dwd_job SET is_active = 0 "
+            "WHERE is_active = 1 AND platform IN (%s) "
+            "AND last_seen_date < CURDATE() - INTERVAL %%s DAY"
+            % ','.join(['%s'] * len(alive)),
+            tuple(alive) + (inactive_days,))
+    for p, ok in health.items():
+        if not ok:
+            print(f'[dwd] {p} 今天没有采到数据，跳过失效判定')
     # 同日重跑时，已从活跃变为失效的岗位也要同步掉，避免快照残留旧状态
     execute(SNAPSHOT_SYNC_SQL)
 
