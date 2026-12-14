@@ -12,18 +12,22 @@ PARSER_VERSION = 'v2'
 
 INSERT_SQL = """
     INSERT INTO ods_shixiseng_job
-      (crawl_log_id, batch_id, platform, job_key, url, raw_file,
-       content_hash, parser_version, crawl_date,
+      (sys_crawl_log_id, batch_id, platform, job_key, url, raw_file,
+       content_hash, parser_version, sys_keyword, sys_city_param,
+       sys_page_no, crawl_date,
        title, city_name, address, company, company_scale_raw, salary_raw,
        days_per_week_raw, intern_duration_raw, degree_raw, tags_raw,
        jd_text, company_info, refresh_time, deadline)
     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-            %s, %s, %s)
+            %s, %s, %s, %s, %s, %s)
     ON DUPLICATE KEY UPDATE
       raw_file = VALUES(raw_file),
       content_hash = VALUES(content_hash),
       parser_version = VALUES(parser_version),
+      sys_keyword = VALUES(sys_keyword),
+      sys_city_param = VALUES(sys_city_param),
+      sys_page_no = VALUES(sys_page_no),
       title = VALUES(title),
       city_name = VALUES(city_name),
       address = VALUES(address),
@@ -45,7 +49,8 @@ def parse_batch(batch_id):
     """解析一个批次里所有成功的详情原文，返回写入/更新行数。"""
     logs = query(
         """
-        SELECT id, batch_id, file_path, content_hash, fetched_at
+        SELECT id, batch_id, file_path, content_hash, fetched_at,
+               keyword, city_param, page_no
         FROM ods_crawl_log
         WHERE platform = 'shixiseng'
           AND data_type = 'detail'
@@ -78,7 +83,8 @@ def parse_batch(batch_id):
         execute(INSERT_SQL, (
             log['id'], log['batch_id'], 'shixiseng', row['job_key'],
             row['url'], log['file_path'],
-            log['content_hash'], PARSER_VERSION, crawl_date,
+            log['content_hash'], PARSER_VERSION,
+            log['keyword'], log['city_param'], log['page_no'], crawl_date,
             row['title'], row['city_name'], row['address'],
             row['company'], row['company_scale_raw'], row['salary_raw'],
             row['days_per_week_raw'], row['intern_duration_raw'],

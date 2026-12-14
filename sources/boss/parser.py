@@ -1,114 +1,142 @@
 # -*- coding: utf-8 -*-
-"""BOSS 纯解析函数：列表 job / 详情 zpData → ODS 字段。"""
+"""BOSS 纯解析函数：列表 job / 详情 zpData → ODS 两表字段。
 
-import re
+贴源原则：字段名保持 BOSS 接口原名，值原样返回，不做任何派生计算。
+数组/对象统一转 JSON 文本入库，空的保持 None。
+"""
 
-
-def job_key_from_url(url):
-    m = re.search(r'/job_detail/([^.]+)\.html', url or '')
-    return m.group(1) if m else ''
-
-
-def tri_state(value):
-    """True/False/None → '是'/'否'/''。"""
-    return '' if value is None else ('是' if value else '否')
+import json
 
 
-def parse_list_job(job):
-    """列表接口的一个 job → ODS 字段。"""
-    job_key = job.get('encryptJobId') or ''
+def _json(value):
+    """数组/对象转 JSON 文本；None 原样返回。"""
+    if value is None:
+        return None
+    return json.dumps(value, ensure_ascii=False)
+
+
+def parse_list_item(job):
+    """列表接口的一个 job → ods_boss_job_list 一行。"""
     return {
-        'job_key': job_key,
-        'url': 'https://www.zhipin.com/job_detail/%s.html' % job_key,
-        'title': job.get('jobName') or '',
-        'city_name': job.get('cityName') or '',
-        'area': job.get('areaDistrict') or '',
-        'business_area': job.get('businessDistrict') or '',
-        'address': '',
-        'company': job.get('brandName') or '',
-        'salary_raw': job.get('salaryDesc') or '',
-        'experience_raw': job.get('jobExperience') or '',
-        'degree_raw': job.get('jobDegree') or '',
-        'job_type_raw': '' if job.get('jobType') is None else str(job.get('jobType')),
-        'days_per_week_raw': job.get('daysPerWeekDesc') or '',
-        'intern_duration_raw': job.get('leastMonthDesc') or '',
-        'industry': job.get('brandIndustry') or '',
-        'company_stage': job.get('brandStageName') or '',
-        'company_scale': job.get('brandScaleName') or '',
-        'skills_raw': ' '.join(job.get('skills') or []),
-        'welfare_raw': ' '.join(job.get('welfareList') or []),
-        'location_raw': str(job.get('gps') or ''),
-        'jd_text': '',
-        'company_info': '',
-        # 列表接口同样带这些字段，之前漏填导致 DWD 大部分岗位没有 HR
-        'is_invalid': '' if job.get('jobValidStatus') is None else (
-            '否' if job.get('jobValidStatus') == 1 else '是'),
-        'is_proxy_hire': tri_state(job.get('proxyJob')),
-        'hr_active': '',
-        'hr_online': tri_state(job.get('bossOnline')),
-        'hr_title': job.get('bossTitle') or '',
-        'hr_name': job.get('bossName') or '',
-        'hr_company': job.get('brandName') or '',
+        'encryptJobId': job.get('encryptJobId'),
+        'jobName': job.get('jobName'),
+        'brandName': job.get('brandName'),
+        'salaryDesc': job.get('salaryDesc'),
+        'jobExperience': job.get('jobExperience'),
+        'jobDegree': job.get('jobDegree'),
+        'jobLabels': _json(job.get('jobLabels')),
+        'jobType': job.get('jobType'),
+        'cityName': job.get('cityName'),
+        'city': job.get('city'),
+        'areaDistrict': job.get('areaDistrict'),
+        'businessDistrict': job.get('businessDistrict'),
+        'skills': _json(job.get('skills')),
+        'welfareList': _json(job.get('welfareList')),
+        'brandIndustry': job.get('brandIndustry'),
+        'brandStage': job.get('brandStage'),
+        'brandStageName': job.get('brandStageName'),
+        'brandScale': job.get('brandScale'),
+        'brandScaleName': job.get('brandScaleName'),
+        'industry': job.get('industry'),
+        'bossName': job.get('bossName'),
+        'bossTitle': job.get('bossTitle'),
+        'bossOnline': job.get('bossOnline'),
+        'bossCert': job.get('bossCert'),
+        'goldHunter': job.get('goldHunter'),
+        'jobValidStatus': job.get('jobValidStatus'),
+        'proxyJob': job.get('proxyJob'),
+        'proxyType': job.get('proxyType'),
+        'daysPerWeekDesc': job.get('daysPerWeekDesc'),
+        'leastMonthDesc': job.get('leastMonthDesc'),
+        'gps': _json(job.get('gps')),
+        'itemId': job.get('itemId'),
+        'isShield': job.get('isShield'),
+        'outland': job.get('outland'),
+        'anonymous': job.get('anonymous'),
+        'lid': job.get('lid'),
+        'encryptBrandId': job.get('encryptBrandId'),
+        'encryptBossId': job.get('encryptBossId'),
+        'securityId': job.get('securityId'),
+        'expectId': job.get('expectId'),
+        'bossAvatar': job.get('bossAvatar'),
+        'brandLogo': job.get('brandLogo'),
+        'iconWord': job.get('iconWord'),
+        'iconFlagList': _json(job.get('iconFlagList')),
+        'afterNameIcons': _json(job.get('afterNameIcons')),
+        'beforeNameIcons': _json(job.get('beforeNameIcons')),
+        'showTopPosition': job.get('showTopPosition'),
+        'contact': job.get('contact'),
+        'optimal': job.get('optimal'),
+        'atsDirectPost': job.get('atsDirectPost'),
     }
 
 
-def parse_detail(zp):
-    """详情接口的 zpData → ODS 字段（详情独有的 + jobInfo 里同名字段）。"""
+def parse_detail_item(zp):
+    """详情接口的 zpData → ods_boss_job_detail 一行。"""
     job_info = zp.get('jobInfo') or {}
     brand_info = zp.get('brandComInfo') or {}
     boss_info = zp.get('bossInfo') or {}
 
-    jd = job_info.get('postDescription') or job_info.get('postDesc') or ''
-    for key in ('job_description', 'job_require', 'jobRequire', 'jobDescription'):
-        value = job_info.get(key)
-        if value:
-            jd += '\n' + value
-
-    company_info = ''
-    if isinstance(brand_info, dict):
-        for key in ('introduce', 'content', 'companyInfo', 'introduction'):
-            value = brand_info.get(key)
-            if value and str(value).strip():
-                company_info = str(value).strip()
-                break
-    elif isinstance(brand_info, str):
-        company_info = brand_info
-
-    welfare = ''
-    if isinstance(brand_info, dict) and isinstance(brand_info.get('labels'), list):
-        welfare = ' '.join(
-            str(x).strip() for x in brand_info['labels'] if str(x).strip())
-
-    # 详情页同样带核心字段，按贴源原则一并落库（之前漏了，导致 ODS 详情行大面积为空）
-    latitude = job_info.get('latitude')
-    longitude = job_info.get('longitude')
-    location = ''
-    if latitude is not None and longitude is not None:
-        location = str({'longitude': longitude, 'latitude': latitude})
-
     return {
-        'title': job_info.get('jobName') or '',
-        'city_name': job_info.get('locationName') or '',
-        'address': (job_info.get('address') or '').strip(),
-        'company': (brand_info.get('brandName')
-                    or boss_info.get('brandName') or ''),
-        'salary_raw': job_info.get('salaryDesc') or '',
-        'experience_raw': job_info.get('experienceName') or '',
-        'degree_raw': job_info.get('degreeName') or '',
-        'job_type_raw': '' if job_info.get('jobType') is None else str(job_info.get('jobType')),
-        'industry': brand_info.get('industryName') or '',
-        'company_stage': brand_info.get('stageName') or '',
-        'company_scale': brand_info.get('scaleName') or '',
-        'skills_raw': ' '.join(job_info.get('showSkills') or []),
-        'location_raw': location,
-        'jd_text': jd,
-        'company_info': company_info,
-        'welfare_raw': welfare,
-        'is_invalid': tri_state(job_info.get('invalidStatus')),
-        'is_proxy_hire': tri_state(job_info.get('proxyJob')),
-        'hr_active': boss_info.get('activeTimeDesc') or '',
-        'hr_online': tri_state(boss_info.get('bossOnline')),
-        'hr_title': boss_info.get('title') or '',
-        'hr_name': boss_info.get('name') or '',
-        'hr_company': boss_info.get('brandName') or '',
+        # jobInfo
+        'encryptId': job_info.get('encryptId'),
+        'jobName': job_info.get('jobName'),
+        'positionName': job_info.get('positionName'),
+        'position': job_info.get('position'),
+        'locationName': job_info.get('locationName'),
+        'location': job_info.get('location'),
+        'locationUrl': job_info.get('locationUrl'),
+        'experienceName': job_info.get('experienceName'),
+        'degreeName': job_info.get('degreeName'),
+        'jobType': job_info.get('jobType'),
+        'salaryDesc': job_info.get('salaryDesc'),
+        'payTypeDesc': job_info.get('payTypeDesc'),
+        'postDescription': job_info.get('postDescription'),
+        'address': job_info.get('address'),
+        'encryptAddressId': job_info.get('encryptAddressId'),
+        'longitude': job_info.get('longitude'),
+        'latitude': job_info.get('latitude'),
+        'showSkills': _json(job_info.get('showSkills')),
+        'invalidStatus': job_info.get('invalidStatus'),
+        'jobStatusDesc': job_info.get('jobStatusDesc'),
+        'proxyJob': job_info.get('proxyJob'),
+        'proxyType': job_info.get('proxyType'),
+        'recruitmentCountDesc': job_info.get('recruitmentCountDesc'),
+        'anonymous': job_info.get('anonymous'),
+        'encryptUserId': job_info.get('encryptUserId'),
+        'staticMapUrl': job_info.get('staticMapUrl'),
+        'pcStaticMapUrl': job_info.get('pcStaticMapUrl'),
+        'baiduStaticMapUrl': job_info.get('baiduStaticMapUrl'),
+        'baiduPcStaticMapUrl': job_info.get('baiduPcStaticMapUrl'),
+        'overseasAddressList': _json(job_info.get('overseasAddressList')),
+        'overseasInfo': _json(job_info.get('overseasInfo')),
+        # brandComInfo
+        'brandName': brand_info.get('brandName'),
+        'industryName': brand_info.get('industryName'),
+        'industry': brand_info.get('industry'),
+        'stageName': brand_info.get('stageName'),
+        'stage': brand_info.get('stage'),
+        'scaleName': brand_info.get('scaleName'),
+        'scale': brand_info.get('scale'),
+        'introduce': brand_info.get('introduce'),
+        'labels': _json(brand_info.get('labels')),
+        'activeTime': brand_info.get('activeTime'),
+        'encryptBrandId': brand_info.get('encryptBrandId'),
+        'customerBrandName': brand_info.get('customerBrandName'),
+        'customerBrandStageName': brand_info.get('customerBrandStageName'),
+        'visibleBrandInfo': brand_info.get('visibleBrandInfo'),
+        'focusBrand': brand_info.get('focusBrand'),
+        'logo': brand_info.get('logo'),
+        # bossInfo（name/title/bossOnline 加前缀避歧义）
+        'bossInfo_name': boss_info.get('name'),
+        'bossInfo_title': boss_info.get('title'),
+        'activeTimeDesc': boss_info.get('activeTimeDesc'),
+        'bossInfo_bossOnline': boss_info.get('bossOnline'),
+        'bossInfo_brandName': boss_info.get('brandName'),
+        'certificated': boss_info.get('certificated'),
+        'bossSource': boss_info.get('bossSource'),
+        'tiny': boss_info.get('tiny'),
+        'large': boss_info.get('large'),
+        'tagIconUrl': boss_info.get('tagIconUrl'),
+        'avatarStickerUrl': boss_info.get('avatarStickerUrl'),
     }

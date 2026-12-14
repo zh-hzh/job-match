@@ -23,8 +23,10 @@ import argparse
 import os
 import subprocess
 import sys
+import threading
 import time
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -34,6 +36,8 @@ PY = sys.executable
 DEFAULT_KEYWORDS = (
     '数据开发', '大数据开发', '数仓开发', '数据仓库', '数据工程',
     '数据平台', '数据应用开发', '数据研发', 'ETL',
+    # 2026-12 补采：治理/湖仓/集成/中台四个方向此前从未进过采集矩阵
+    '数据治理', '湖仓', '数据集成', '数据中台',
 )
 DEFAULT_CITIES = ('上海', '杭州', '南京', '苏州', '徐州', '全国')
 
@@ -127,16 +131,22 @@ def ensure_mysql(distro, dry_run=False):
 
 
 def crawl(keywords, cities, boss_limit, sx_limit, max_pages, distro, dry_run=False):
-    """按 城市 × 关键词 × 平台 跑采集，返回失败列表。"""
+    """按 城市 × 关键词 × 平台 跑采集，返回失败列表。
+
+    BOSS 与实习僧分两个线程并行：前者吃浏览器，后者吃网络请求，互不争用。
+    数据量不变，只是总时长从「两者相加」变成「取两者较大值」。
+    """
     total = len(keywords) * len(cities) * 2
-    done = 0
+    state = {'done': 0}
     failures = []
+    lock = threading.Lock()
 
     def one(platform, city, keyword):
-        nonlocal done
-        done += 1
+        with lock:
+            state['done'] += 1
+            seq = state['done']
         name = 'BOSS' if platform == 'boss' else '实习僧'
-        print('\n[%d/%d] %s / %s %s' % (done, total, city, keyword, name), flush=True)
+        print('\n[%d/%d] %s / %s %s' % (seq, total, city, keyword, name), flush=True)
         cmd = [PY, str(ROOT / 'run_crawl.py'), '--platform', platform,
                '--keyword', keyword, '--city', city, '--job-type', '实习', '--parse']
         if platform == 'boss':
@@ -149,12 +159,24 @@ def crawl(keywords, cities, boss_limit, sx_limit, max_pages, distro, dry_run=Fal
             ensure_mysql(distro)
             rc = run(cmd)
         if rc != 0:
-            failures.append((platform, city, keyword, rc))
+            with lock:
+                failures.append((platform, city, keyword, rc))
+        return rc == 0
 
-    for city in cities:
-        for keyword in keywords:
-            one('boss', city, keyword)
-            one('shixiseng', city, keyword)
+    def run_platform(platform):
+        name = 'BOSS' if platform == 'boss' else '实习僧'
+        failed_streak = 0
+        for city in cities:
+            for keyword in keywords:
+                ok = one(platform, city, keyword)
+                failed_streak = 0 if ok else failed_streak + 1
+                if failed_streak >= 2:
+                    print('\n[%s] 连续失败 2 次，停止该平台剩余组合（请检查登录/网络）' % name,
+                          flush=True)
+                    return
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(run_platform, ('boss', 'shixiseng')))
     return failures
 
 
@@ -162,7 +184,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='每日流水线：采集 → DWD → ADS')
     parser.add_argument('--keywords', help='逗号分隔，默认内置 9 个')
     parser.add_argument('--cities', help='逗号分隔，默认 上海,杭州,南京,苏州,徐州,全国')
-    parser.add_argument('--boss-limit', type=int, default=10, help='BOSS 每个组合的详情上限')
+    parser.add_argument('--boss-limit', type=int, default=0,
+                        help='BOSS 每个组合的详情上限，0=不限（默认抓全部实习岗）')
     parser.add_argument('--sx-limit', type=int, default=20, help='实习僧每页条数')
     parser.add_argument('--max-pages', type=int, default=3, help='实习僧最大页数')
     parser.add_argument('--skip-crawl', action='store_true', help='跳过采集')
@@ -212,6 +235,10 @@ def main(argv=None):
         print('\n采集完成：失败 %d 个组合' % len(failures), flush=True)
         for item in failures:
             print('  失败: %s / %s / %s (exit=%s)' % item, flush=True)
+        skipped = total - state['done']
+        if skipped > 0:
+            print('  ⚠ 有 %d 个组合未执行（连续失败触发提前停止），今日数据不完整' % skipped,
+                  flush=True)
 
     if realtime:
         total, passed = realtime.stop()

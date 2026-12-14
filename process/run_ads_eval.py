@@ -24,6 +24,7 @@ from common.config import ROOT
 from common.db import connect, query
 from common.skills import extract_skills
 from config import ads_rules as R
+from config import directions as D
 
 PANEL_URL = 'http://127.0.0.1:8000'
 
@@ -69,36 +70,6 @@ def _match_first(patterns, text):
     return None
 
 
-def _tag_for(word):
-    if word in ('数仓', '数据仓库'):
-        return '数据仓库'
-    if word in ('ETL',):
-        return 'ETL'
-    if word in ('数据工程',):
-        return '数据工程'
-    if word in ('数据研发',):
-        return '数据研发'
-    if word in ('数据平台',):
-        return '数据平台'
-    if word in ('数据应用',):
-        return '数据应用'
-    if word in ('大数据开发',):
-        return '大数据开发'
-    if word in ('数据集成',):
-        return '数据集成'
-    if word in ('数据治理',):
-        return '数据治理'
-    if word in ('湖仓',):
-        return '湖仓'
-    if word in ('大数据架构', '数据架构'):
-        return '大数据架构'
-    if word in ('大数据研发',):
-        return '大数据研发'
-    if word in ('BI开发', '报表开发'):
-        return 'BI开发'
-    return '数据开发'
-
-
 def salary_daily(row, use_max=False):
     """把原单位薪资折算成日薪；默认取下限，use_max=True 时取上限。"""
     salary_type = row.get('salary_type')
@@ -126,33 +97,36 @@ def salary_floor(city_name):
 
 
 def direction(row):
-    """返回 (direction_tag, matched_stage, matched_word)。"""
+    """返回 (direction_tag, matched_stage, matched_word)。
+
+    判定顺序：强噪声 → 伪数据岗 → 方向词（具体优先）→ JD 兜底。
+    词表全部来自 config/directions.py，本函数不定义任何词。
+    """
     title = row.get('title') or ''
     # 强噪声优先：产品/运营/测试等，即使标题带“数据”也先排除
     strong = _match_first(R.STRONG_NEGATIVE_TITLE_PATTERNS, title)
     if strong:
         return '噪声', 'title', strong
 
-    positive = _match_first(R.POSITIVE_TITLE_PATTERNS, title)
+    # 伪数据岗 A 级：标题像数据岗，实际是标注/CAD/仿真/机器人
+    hard = _match_first(R.OFFTARGET_TITLE_HARD, title)
+    if hard:
+        return '噪声', 'offtarget', hard
+    # 伪数据岗 B 级：可能沾边，转人工
+    soft = _match_first(R.OFFTARGET_TITLE_SOFT, title)
+    if soft:
+        return '待确认', 'offtarget', soft
+
+    positive = _match_first(D.TITLE_PATTERNS, title)
     if positive:
-        return _tag_for(positive), 'title', positive
-
-    # 次方向只按标题判断：数据分析/数据科学/数据处理，转人工而不是直接放行
-    secondary = _match_first(R.SECONDARY_TITLE_PATTERNS, title)
-    if secondary:
-        return '数据分析', 'title', secondary
-
-    # 剩下的“分析师/分析”仍按噪声处理
-    analysis = _match_first(R.ANALYSIS_TITLE_PATTERNS, title)
-    if analysis:
-        return '噪声', 'title', analysis
+        return D.WORD_TO_TAG.get(positive, '数据开发'), 'title', positive
 
     # 标题本身必须带数据语义，才允许用 JD 兜底，避免 Java/机器学习等岗位
     # 因为 JD 里顺带提到 ETL 或数仓而被放行。
     if '数据' in title or '大数据' in title:
-        jd_word = _match_first(R.POSITIVE_JD_PATTERNS, row.get('jd_text') or '')
+        jd_word = _match_first(D.JD_PATTERNS, row.get('jd_text') or '')
         if jd_word:
-            return _tag_for(jd_word), 'jd', jd_word
+            return D.JD_WORD_TO_TAG.get(jd_word, '数据开发'), 'jd', jd_word
 
     return '未知', 'none', None
 
@@ -170,12 +144,16 @@ def graduation(title):
     return 'hard', '标题限定「%s」，不投' % hit
 
 
-def _company_score(level):
-    return R.COMPANY_SIZE_SCORES.get(level or 0, 0)
+def _company_score(row):
+    """公司分按类型：规模只是代理，代招/外包直接压到最低。"""
+    if row.get('is_proxy_hire'):
+        return R.PROXY_HIRE_SCORE
+    return R.COMPANY_SIZE_SCORES.get(row.get('company_size_level') or 0, 0)
 
 
 def _city_score(tier):
-    return R.CITY_TIER_SCORES.get(tier or 3, 0)
+    """城市分只衡量「去那里的成本」；tier 9 为排除城市，返回 0。"""
+    return R.CITY_TIER_SCORES.get(tier or R.CITY_EXCLUDED_TIER, 0)
 
 
 def _salary_score(daily, floor):
@@ -189,12 +167,18 @@ def _salary_score(daily, floor):
 
 
 def _skill_score(matched):
-    """按技术栈梯队加权：核心 15、熟悉 8、了解 4，封顶 45。"""
+    """按对口信号加权并分档封顶：强 45 / 中 16 / 弱 6。
+
+    分档封顶是为了防止「弱信号」堆量（Java+Linux+Excel 就 12 分）把分数抬高，
+    让 Hive/Spark/ETL 这类真正说明方向的技能占主导。
+    """
     if not matched:
         return 0
     score = 0
-    for tier, skills in R.PROFILE_SKILL_TIERS:
-        score += R.SKILL_TIER_SCORES[tier] * len(set(skills) & matched)
+    matched = set(matched)
+    for tier, skills in R.PROFILE_SIGNAL_TIERS:
+        hit = len(set(skills) & matched)
+        score += min(hit * R.SIGNAL_SCORES[tier], R.SIGNAL_CAPS[tier])
     return min(score, R.MAX_SKILL_SCORE)
 
 
@@ -358,7 +342,8 @@ def jd_offtarget(jd):
 
 def evaluate(row, today):
     """返回 ads_job_eval 的一行 dict（不含 id/batch_date）。"""
-    city_tier = row.get('city_tier') or 3
+    # 不在 dim_city 的城市按「排除」处理，而不是按可投处理
+    city_tier = row.get('city_tier') or R.CITY_EXCLUDED_TIER
     degree_level = row.get('degree_level')
     daily = salary_daily(row)
     daily_max = salary_daily(row, use_max=True)
@@ -407,8 +392,9 @@ def evaluate(row, today):
         result['degree_ok'] = 1 if degree_level <= 2 else 0
 
     # 1. 硬门槛
-    if city_tier == 3:
-        result.update(reject_stage='hard', reject_reason='城市 tier 3，不投')
+    if city_tier not in R.CITY_TIER_SCORES:
+        result.update(reject_stage='hard',
+                      reject_reason='城市不在投递范围（tier %s）' % city_tier)
         return result
     if degree_level in (3, 4):
         result.update(reject_stage='hard', reject_reason='学历要求硕士及以上')
@@ -425,16 +411,30 @@ def evaluate(row, today):
         return result
 
     # 2. 方向过滤
-    if dir_stage == 'title' and tag == '噪声':
-        result.update(reject_stage='direction', reject_reason='标题命中「%s」' % dir_word)
+    if tag == '噪声':
+        if dir_stage == 'offtarget':
+            reason = '伪数据岗：「%s」与数仓开发无关' % dir_word
+        else:
+            reason = '标题命中「%s」' % dir_word
+        result.update(reject_stage='direction', reject_reason=reason)
         return result
-    # 次方向（数据分析/数据科学/数据处理）：转人工，不自动投
-    if tag == '数据分析':
+    # 伪数据岗 B 级：可能沾边，转人工
+    if tag == '待确认':
         result.update(needs_manual=1, reject_stage='manual',
-                      reject_reason='次方向「%s」，需人工确认' % dir_word)
+                      reject_reason='标题疑似非数仓岗「%s」，需人工确认' % dir_word)
         return result
     if tag == '未知':
         result.update(reject_stage='direction', reject_reason='标题和 JD 均未命中数据开发方向')
+        return result
+    # 明确不投的族（数据分析）直接拒：转人工只会制造噪音
+    if D.mode_of(tag) == 'reject':
+        result.update(reject_stage='direction',
+                      reject_reason='方向「%s」不在投递范围' % tag)
+        return result
+    # 观察族（数据治理/数据架构）转人工确认
+    if D.mode_of(tag) == 'manual':
+        result.update(needs_manual=1, reject_stage='manual',
+                      reject_reason='方向「%s」转人工确认' % tag)
         return result
 
     # 院校硬性要求：明确 211/985（非“优先/加分”）直接不投
@@ -481,7 +481,7 @@ def evaluate(row, today):
     result['skills_raw'] = ','.join(skills) or None
     result['skill_hits'] = len(matched)
     salary_score = _salary_score(daily_max, floor)
-    company_score = _company_score(row.get('company_size_level'))
+    company_score = _company_score(row)
     city_score = _city_score(city_tier)
     skill_score = _skill_score(matched)
     fresh_score = _freshness_score(row.get('last_seen_date'), today)
@@ -497,6 +497,13 @@ def evaluate(row, today):
         'freshness': fresh_score,
         'hr': hr_score,
     }, ensure_ascii=False, separators=(',', ':'))
+    # 技能命中不足：系统无法判断是否对口，交给人看，而不是假装确定
+    if result['skill_hits'] < R.MIN_SKILL_HITS_FOR_AUTO:
+        result.update(needs_manual=1, reject_stage='manual',
+                      reject_reason='技能命中 %d 个（低于 %d），无法判断是否对口'
+                                    % (result['skill_hits'], R.MIN_SKILL_HITS_FOR_AUTO))
+        return result
+
     result['pass_flag'] = 1
     return result
 

@@ -1,6 +1,6 @@
 -- 项目：Boss和实习僧招聘（job-match）
 -- 阶段：ODS（贴源层）
--- 说明：只建 ODS 三张表；DWD/ADS 等 ODS 跑通后再单独设计。
+-- 说明：只建 ODS（BOSS 已拆为列表/详情两张贴源表）；DWD/ADS 等 ODS 跑通后再单独设计。
 -- 兼容：MySQL 5.7+，utf8mb4，InnoDB。
 
 -- 按需先建库：
@@ -37,64 +37,158 @@ CREATE TABLE IF NOT EXISTS ods_crawl_log (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='抓取请求台账';
 
 -- ------------------------------------------------------------
--- 2. BOSS 岗位贴源表
---    只存 BOSS 真实提供的字段，不掺实习僧字段，不拆分薪资/经验。
---    一个岗位一次观测一行：列表摘要、详情补全各一行，等 DWD 合并。
---    列表行有 area/商圈/实习天数，没有 address/JD；详情行有 address/JD，没有 area/商圈。
---    单看 ODS 会出现「同一岗位一行有、一行没有」，这是接口差异，不是漏写；按岗位看请用 DWD。
+-- 2. BOSS 岗位贴源表（拆成列表 / 详情两张）
+--    依据《数据字典》§9：列表一行 = 一次出现，详情一行 = 一个岗位。
+--    字段保持 BOSS 接口原名，系统列 sys_ 前缀；派生字段不进 ODS。
+--    旧表 ods_boss_job 已由 006 迁移拆分，不再写入，仅留档。
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS ods_boss_job (
-  id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
-  crawl_log_id    BIGINT UNSIGNED NOT NULL COMMENT '关联 ods_crawl_log.id',
-  batch_id        VARCHAR(32)     NOT NULL COMMENT '批次号',
-  platform        VARCHAR(16)     NOT NULL DEFAULT 'boss' COMMENT '平台，固定 boss',
-  job_key         VARCHAR(128)    NOT NULL COMMENT '从岗位链接提取的岗位键',
-  url             VARCHAR(1024)   NULL COMMENT '岗位链接',
-  raw_file        VARCHAR(512)    NULL COMMENT '原文文件路径',
-  content_hash    CHAR(32)        NULL COMMENT '行内容MD5',
-  parser_version  VARCHAR(16)     NULL COMMENT '解析器版本',
-  crawl_date      DATE            NOT NULL COMMENT '抓取日期',
-  created_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '入库时间',
-  -- 岗位基本信息
-  title           VARCHAR(255)    NULL COMMENT '职位名称',
-  city_name       VARCHAR(64)     NULL COMMENT '城市',
-  area            VARCHAR(64)     NULL COMMENT '区县（仅列表接口 areaDistrict）',
-  business_area   VARCHAR(128)    NULL COMMENT '商圈（仅列表接口 businessDistrict）',
-  address         VARCHAR(512)    NULL COMMENT '详细地址（仅详情接口 jobInfo.address）',
-  company         VARCHAR(255)    NULL COMMENT '公司名',
-  -- 薪资 / 经验 / 学历
-  salary_raw      VARCHAR(64)     NULL COMMENT '薪资原文，如 15-16K',
-  experience_raw  VARCHAR(64)     NULL COMMENT '经验原文，如 1年以内',
-  degree_raw      VARCHAR(32)     NULL COMMENT '学历原文，如 本科',
-  job_type_raw    VARCHAR(16)     NULL COMMENT '平台岗位类型原始值 jobType（0社招，4实习，5校招/应届；校招需结合标题判断是否实习）',
-  -- 实习条件（BOSS 列表 daysPerWeekDesc / leastMonthDesc）
-  days_per_week_raw   VARCHAR(32) NULL COMMENT '每周天数原文，如 5天/周（仅列表接口 daysPerWeekDesc）',
-  intern_duration_raw VARCHAR(32) NULL COMMENT '实习时长原文，如 3个月（仅列表接口 leastMonthDesc）',
-  -- 公司画像
-  industry        VARCHAR(128)    NULL COMMENT '领域',
-  company_stage   VARCHAR(64)     NULL COMMENT '融资阶段/性质',
-  company_scale   VARCHAR(32)     NULL COMMENT '公司规模',
-  -- 标签与正文
-  skills_raw      TEXT            NULL COMMENT '技能标签，空格分隔（列表 skills / 详情 showSkills）',
-  welfare_raw     TEXT            NULL COMMENT '福利标签（列表 welfareList / 详情 brandComInfo.labels）',
-  location_raw    VARCHAR(255)    NULL COMMENT 'GPS坐标字符串（列表 gps / 详情经纬度）',
-  jd_text         MEDIUMTEXT      NULL COMMENT '岗位职责和要求全文（仅详情接口 postDescription）',
-  company_info    TEXT            NULL COMMENT '公司介绍（仅详情接口 brandComInfo）',
-  -- 状态
-  is_invalid      VARCHAR(8)      NULL COMMENT '是否已失效：是/否（列表 jobValidStatus / 详情 invalidStatus）',
-  is_proxy_hire   VARCHAR(8)      NULL COMMENT '是否代招：是/否（列表 proxyJob / 详情 proxyJob）',
-  -- HR 信息
-  hr_active       VARCHAR(32)     NULL COMMENT 'HR活跃度（仅详情接口 bossInfo.activeTimeDesc）',
-  hr_online       VARCHAR(8)      NULL COMMENT 'HR是否在线：是/否（列表 bossOnline / 详情 bossInfo.bossOnline）',
-  hr_title        VARCHAR(64)     NULL COMMENT 'HR职位（列表 bossTitle / 详情 bossInfo.title）',
-  hr_name         VARCHAR(64)     NULL COMMENT 'HR姓名，如 李女士（列表 bossName / 详情 bossInfo.name）',
-  hr_company      VARCHAR(255)    NULL COMMENT 'HR所属公司（列表 brandName / 详情 bossInfo.brandName）',
-  PRIMARY KEY (id),
-  KEY idx_crawl_log (crawl_log_id),
-  KEY idx_platform_job (platform, job_key),
-  UNIQUE KEY uk_crawl_job (crawl_log_id, job_key),
-  KEY idx_crawl_date (crawl_date)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='BOSS岗位贴源表';
+CREATE TABLE IF NOT EXISTS ods_boss_job_list (
+  -- 系统列（采集过程生成）
+  sys_id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '自增主键，列表行唯一标识',
+  sys_batch_id        VARCHAR(64)     NOT NULL COMMENT '采集批次，对应 ods_crawl_log.batch_id',
+  sys_crawl_date      DATE            NOT NULL COMMENT '采集日期',
+  sys_keyword         VARCHAR(64)     NULL COMMENT '采集时使用的关键词（历史数据为 NULL）',
+  sys_city_param      VARCHAR(32)     NULL COMMENT '采集时传入的城市参数（历史数据为 NULL）',
+  sys_page_no         INT             NULL COMMENT '搜索结果第几页（历史数据为 NULL）',
+  sys_job_type_param  VARCHAR(16)     NULL COMMENT '采集时传入的岗位类型参数',
+  sys_raw_file        VARCHAR(255)    NULL COMMENT '原始报文路径（血缘）',
+  sys_content_hash    CHAR(32)        NULL COMMENT '报文 MD5',
+  sys_fetched_at      DATETIME        NULL COMMENT '抓取时间',
+  sys_crawl_log_id    BIGINT UNSIGNED NULL COMMENT '产生这条列表行的 list 请求，关联 ods_crawl_log.id',
+  -- 接口原始字段（保持 BOSS 原名，值原样）
+  encryptJobId        VARCHAR(64)     NOT NULL COMMENT '岗位唯一标识',
+  jobName             VARCHAR(255)    NULL COMMENT '岗位名称',
+  brandName           VARCHAR(255)    NULL COMMENT '公司名称',
+  salaryDesc          VARCHAR(64)     NULL COMMENT '薪资描述（原样）',
+  jobExperience       VARCHAR(64)     NULL COMMENT '经验要求',
+  jobDegree           VARCHAR(32)     NULL COMMENT '学历要求',
+  jobLabels           JSON            NULL COMMENT '经验学历标签数组',
+  jobType             TINYINT         NULL COMMENT '岗位类型：0全职 4实习 5校招 6兼职',
+  cityName            VARCHAR(32)     NULL COMMENT '城市',
+  city                INT             NULL COMMENT '城市编码',
+  areaDistrict        VARCHAR(64)     NULL COMMENT '区/县（仅列表接口有）',
+  businessDistrict    VARCHAR(64)     NULL COMMENT '商圈（仅列表接口有）',
+  skills              JSON            NULL COMMENT '技能标签数组',
+  welfareList         JSON            NULL COMMENT '福利标签数组',
+  brandIndustry       VARCHAR(64)     NULL COMMENT '公司行业',
+  brandStage          INT             NULL COMMENT '融资阶段编码（列表接口未返回，恒 NULL）',
+  brandStageName      VARCHAR(32)     NULL COMMENT '融资阶段',
+  brandScale          INT             NULL COMMENT '规模编码（列表接口未返回，恒 NULL）',
+  brandScaleName      VARCHAR(32)     NULL COMMENT '公司规模',
+  industry            INT             NULL COMMENT '行业编码',
+  bossName            VARCHAR(64)     NULL COMMENT 'HR 姓名',
+  bossTitle           VARCHAR(64)     NULL COMMENT 'HR 职位',
+  bossOnline          TINYINT         NULL COMMENT 'HR 是否在线',
+  bossCert            TINYINT         NULL COMMENT 'HR 认证等级',
+  goldHunter          TINYINT         NULL COMMENT '金牌猎头标记',
+  jobValidStatus      TINYINT         NULL COMMENT '岗位是否有效：1有效',
+  proxyJob            TINYINT         NULL COMMENT '是否代招',
+  proxyType           TINYINT         NULL COMMENT '代招类型',
+  daysPerWeekDesc     VARCHAR(32)     NULL COMMENT '每周天数描述',
+  leastMonthDesc      VARCHAR(32)     NULL COMMENT '最少实习月数',
+  gps                 JSON            NULL COMMENT '经纬度对象',
+  itemId              INT             NULL COMMENT '搜索结果全局排位',
+  isShield            TINYINT         NULL COMMENT '是否屏蔽',
+  outland             TINYINT         NULL COMMENT '是否海外',
+  anonymous           TINYINT         NULL COMMENT '是否匿名',
+  lid                 VARCHAR(64)     NULL COMMENT '请求链路 ID',
+  encryptBrandId      VARCHAR(64)     NULL COMMENT '公司加密 ID',
+  encryptBossId       VARCHAR(64)     NULL COMMENT 'HR 加密 ID',
+  securityId          VARCHAR(512)    NULL COMMENT '详情接口所需令牌',
+  expectId            BIGINT          NULL COMMENT '期望 ID',
+  -- 存档类字段（无分析价值，仅供追溯）
+  bossAvatar          VARCHAR(512)    NULL COMMENT 'HR 头像',
+  brandLogo           VARCHAR(512)    NULL COMMENT '公司 Logo',
+  iconWord            VARCHAR(32)     NULL COMMENT '标签词',
+  iconFlagList        JSON            NULL COMMENT '图标标记数组',
+  afterNameIcons      JSON            NULL COMMENT '名称后图标',
+  beforeNameIcons     JSON            NULL COMMENT '名称前图标',
+  showTopPosition     TINYINT         NULL COMMENT '是否置顶展示',
+  contact             TINYINT         NULL COMMENT '是否可直接联系',
+  optimal             TINYINT         NULL COMMENT '是否优选',
+  atsDirectPost       TINYINT         NULL COMMENT '是否 ATS 直招',
+  PRIMARY KEY (sys_id),
+  UNIQUE KEY uk_raw_job (sys_raw_file, encryptJobId),
+  KEY idx_job_date (encryptJobId, sys_crawl_date),
+  KEY idx_batch (sys_batch_id),
+  KEY idx_crawl_date (sys_crawl_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='BOSS岗位列表贴源表（一行=一次出现）';
+
+CREATE TABLE IF NOT EXISTS ods_boss_job_detail (
+  -- 系统列
+  sys_trigger_list_id BIGINT UNSIGNED NULL COMMENT '首次触发抓取的列表行 sys_id，允许 NULL',
+  sys_batch_id        VARCHAR(64)     NOT NULL COMMENT '采集批次，对应 ods_crawl_log.batch_id',
+  sys_crawl_date      DATE            NOT NULL COMMENT '采集日期',
+  sys_raw_file        VARCHAR(255)    NULL COMMENT '原始报文路径（血缘）',
+  sys_content_hash    CHAR(32)        NULL COMMENT '报文 MD5',
+  sys_fetched_at      DATETIME        NULL COMMENT '首次抓取时间',
+  sys_crawl_log_id    BIGINT UNSIGNED NULL COMMENT '最近一次抓取该详情的 detail 请求，关联 ods_crawl_log.id',
+  -- 接口原始字段：jobInfo
+  encryptId           VARCHAR(64)     NOT NULL COMMENT '岗位唯一标识（= 列表表 encryptJobId）',
+  jobName             VARCHAR(255)    NULL COMMENT '岗位名称',
+  positionName        VARCHAR(64)     NULL COMMENT '岗位分类名',
+  `position`          INT             NULL COMMENT '岗位分类编码',
+  locationName        VARCHAR(32)     NULL COMMENT '城市',
+  location            INT             NULL COMMENT '城市编码',
+  locationUrl         VARCHAR(64)     NULL COMMENT '城市链接',
+  experienceName      VARCHAR(64)     NULL COMMENT '经验/实习时长要求',
+  degreeName          VARCHAR(32)     NULL COMMENT '学历要求',
+  jobType             TINYINT         NULL COMMENT '岗位类型',
+  salaryDesc          VARCHAR(64)     NULL COMMENT '薪资描述',
+  payTypeDesc         VARCHAR(32)     NULL COMMENT '薪资类型描述',
+  postDescription     LONGTEXT        NULL COMMENT 'JD 正文',
+  address             VARCHAR(255)    NULL COMMENT '详细地址（仅详情接口有）',
+  encryptAddressId    VARCHAR(64)     NULL COMMENT '地址加密 ID',
+  longitude           DECIMAL(10,6)   NULL COMMENT '经度',
+  latitude            DECIMAL(10,6)   NULL COMMENT '纬度',
+  showSkills          JSON            NULL COMMENT '技能标签数组',
+  invalidStatus       TINYINT         NULL COMMENT '岗位是否失效',
+  jobStatusDesc       VARCHAR(64)     NULL COMMENT '岗位状态描述',
+  proxyJob            TINYINT         NULL COMMENT '是否代招',
+  proxyType           TINYINT         NULL COMMENT '代招类型',
+  recruitmentCountDesc VARCHAR(32)    NULL COMMENT '招聘人数描述',
+  anonymous           TINYINT         NULL COMMENT '是否匿名',
+  encryptUserId       VARCHAR(64)     NULL COMMENT 'HR 加密 ID',
+  -- 接口原始字段：brandComInfo
+  brandName           VARCHAR(255)    NULL COMMENT '公司名称',
+  industryName        VARCHAR(64)     NULL COMMENT '行业名称',
+  industry            INT             NULL COMMENT '行业编码',
+  stageName           VARCHAR(32)     NULL COMMENT '融资阶段',
+  stage               INT             NULL COMMENT '融资阶段编码',
+  scaleName           VARCHAR(32)     NULL COMMENT '公司规模',
+  scale               INT             NULL COMMENT '规模编码',
+  introduce           TEXT            NULL COMMENT '公司介绍',
+  labels              JSON            NULL COMMENT '福利标签数组',
+  activeTime          BIGINT          NULL COMMENT '活跃时间戳',
+  encryptBrandId      VARCHAR(64)     NULL COMMENT '公司加密 ID',
+  customerBrandName   VARCHAR(255)    NULL COMMENT '客户品牌名',
+  customerBrandStageName VARCHAR(32)  NULL COMMENT '客户品牌阶段',
+  visibleBrandInfo    TINYINT         NULL COMMENT '品牌信息是否可见',
+  focusBrand          TINYINT         NULL COMMENT '是否重点品牌',
+  -- 接口原始字段：bossInfo（name/title/bossOnline 加前缀避歧义）
+  bossInfo_name       VARCHAR(64)     NULL COMMENT 'HR 姓名',
+  bossInfo_title      VARCHAR(64)     NULL COMMENT 'HR 职位',
+  activeTimeDesc      VARCHAR(32)     NULL COMMENT 'HR 活跃时间描述',
+  bossInfo_bossOnline TINYINT         NULL COMMENT 'HR 是否在线',
+  bossInfo_brandName  VARCHAR(255)    NULL COMMENT 'HR 所属公司',
+  certificated        TINYINT         NULL COMMENT 'HR 是否认证',
+  bossSource          TINYINT         NULL COMMENT 'HR 来源标记',
+  -- 存档类字段
+  staticMapUrl        VARCHAR(512)    NULL COMMENT '静态地图',
+  pcStaticMapUrl      VARCHAR(512)    NULL COMMENT 'PC 静态地图',
+  baiduStaticMapUrl   VARCHAR(512)    NULL COMMENT '百度静态地图',
+  baiduPcStaticMapUrl VARCHAR(512)    NULL COMMENT '百度 PC 静态地图',
+  overseasAddressList JSON            NULL COMMENT '海外地址列表',
+  overseasInfo        JSON            NULL COMMENT '海外信息',
+  logo                VARCHAR(512)    NULL COMMENT '公司 Logo',
+  tiny                VARCHAR(512)    NULL COMMENT 'HR 小头像',
+  large               VARCHAR(512)    NULL COMMENT 'HR 大头像',
+  tagIconUrl          VARCHAR(512)    NULL COMMENT '标签图标',
+  avatarStickerUrl    VARCHAR(512)    NULL COMMENT '头像贴纸',
+  PRIMARY KEY (encryptId),
+  KEY idx_trigger (sys_trigger_list_id),
+  KEY idx_crawl_date (sys_crawl_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='BOSS岗位详情贴源表（一行=一个岗位）';
 
 -- ------------------------------------------------------------
 -- 3. 实习僧岗位贴源表
@@ -104,7 +198,7 @@ CREATE TABLE IF NOT EXISTS ods_boss_job (
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS ods_shixiseng_job (
   id                  BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
-  crawl_log_id        BIGINT UNSIGNED NOT NULL COMMENT '关联 ods_crawl_log.id',
+  sys_crawl_log_id    BIGINT UNSIGNED NOT NULL COMMENT '关联 ods_crawl_log.id（产生这条观测的详情请求）',
   batch_id            VARCHAR(32)     NOT NULL COMMENT '批次号',
   platform            VARCHAR(16)     NOT NULL DEFAULT 'shixiseng' COMMENT '平台，固定 shixiseng',
   job_key             VARCHAR(128)    NOT NULL COMMENT '从岗位链接提取的岗位键',
@@ -112,6 +206,9 @@ CREATE TABLE IF NOT EXISTS ods_shixiseng_job (
   raw_file            VARCHAR(512)    NULL COMMENT '原文文件路径',
   content_hash        CHAR(32)        NULL COMMENT '行内容MD5',
   parser_version      VARCHAR(16)     NULL COMMENT '解析器版本',
+  sys_keyword         VARCHAR(64)     NULL COMMENT '采集时使用的关键词（历史数据可能为 NULL）',
+  sys_city_param      VARCHAR(32)     NULL COMMENT '采集时传入的城市参数（历史数据可能为 NULL）',
+  sys_page_no         INT             NULL COMMENT '搜索结果第几页（历史数据为 NULL）',
   crawl_date          DATE            NOT NULL COMMENT '抓取日期',
   created_at          DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '入库时间',
   -- 岗位基本信息
@@ -158,7 +255,9 @@ FROM ods_crawl_log l
 LEFT JOIN (
   SELECT batch_id, platform, COUNT(*) AS ods_rows
   FROM (
-    SELECT batch_id, platform FROM ods_boss_job
+    SELECT sys_batch_id AS batch_id, 'boss' AS platform FROM ods_boss_job_list
+    UNION ALL
+    SELECT sys_batch_id, 'boss' FROM ods_boss_job_detail
     UNION ALL
     SELECT batch_id, platform FROM ods_shixiseng_job
   ) x
@@ -174,17 +273,19 @@ GROUP BY l.batch_id, l.platform, j.ods_rows;
 CREATE TABLE IF NOT EXISTS dim_city (
   city_name VARCHAR(64) NOT NULL COMMENT '城市名，与 ODS.city_name 对齐',
   province  VARCHAR(32) NOT NULL COMMENT '省份',
-  tier      TINYINT     NOT NULL DEFAULT 3 COMMENT '1核心 2可接受 3不投',
+  tier      TINYINT     NOT NULL DEFAULT 9 COMMENT '城市成本分档：1徐州 2南京 3苏锡常 4杭州 5上海 6合肥济南青岛及江苏其余 9排除',
   PRIMARY KEY (city_name),
   KEY idx_tier (tier)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='城市维度：优先级分层';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='城市维度：分档表示「去该城市的额外成本」，不表示当地岗位数量';
 
 INSERT INTO dim_city (city_name, province, tier) VALUES
-  ('徐州','江苏',1), ('苏州','江苏',1), ('南京','江苏',1), ('上海','上海',1),
-  ('无锡','江苏',2), ('常州','江苏',2), ('南通','江苏',2), ('扬州','江苏',2),
-  ('镇江','江苏',2), ('泰州','江苏',2), ('盐城','江苏',2), ('淮安','江苏',2),
-  ('连云港','江苏',2), ('宿迁','江苏',2), ('杭州','浙江',2),
-  ('全国','全国',2)
+  ('徐州','江苏',1), ('南京','江苏',2),
+  ('苏州','江苏',3), ('无锡','江苏',3), ('常州','江苏',3),
+  ('杭州','浙江',4), ('上海','上海',5),
+  ('合肥','安徽',6), ('济南','山东',6), ('青岛','山东',6), ('全国','全国',6),
+  ('南通','江苏',6), ('扬州','江苏',6), ('镇江','江苏',6), ('泰州','江苏',6),
+  ('盐城','江苏',6), ('淮安','江苏',6), ('连云港','江苏',6), ('宿迁','江苏',6),
+  ('北京','北京',9), ('天津','天津',9), ('广州','广东',9), ('深圳','广东',9), ('成都','四川',9)
 ON DUPLICATE KEY UPDATE province = VALUES(province), tier = VALUES(tier);
 
 -- ------------------------------------------------------------
@@ -240,7 +341,7 @@ CREATE TABLE IF NOT EXISTS dwd_job (
 -- ------------------------------------------------------------
 -- 7. DWD：岗位每日快照
 --    粒度：一个 (snapshot_date, platform, job_key) 一行。
---    每天从 dwd_job 的活跃岗位复制分析字段，不存 JD/技能/地址。
+--    每天从 dwd_job 的活跃岗位复制分析字段（含 JD/HR 姓名与职位，不含技能/地址）。
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS dwd_job_snapshot (
   id                      BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY COMMENT '技术主键',
@@ -260,6 +361,9 @@ CREATE TABLE IF NOT EXISTS dwd_job_snapshot (
   days_per_week           TINYINT      NULL COMMENT '实习每周天数',
   intern_duration_months  TINYINT      NULL COMMENT '实习时长（月）',
   degree_level            TINYINT      NULL COMMENT '0不限 1大专 2本科 3硕士 4博士',
+  jd_text                 MEDIUMTEXT   NULL COMMENT 'JD全文',
+  hr_name                 VARCHAR(64)  NULL COMMENT 'HR姓名原文（仅 BOSS；实习僧为 NULL）',
+  hr_title                VARCHAR(64)  NULL COMMENT 'HR职位（仅 BOSS；实习僧为 NULL）',
   company_size_level      TINYINT      NULL COMMENT '0未知 1小 2中 3大',
   is_active               TINYINT      NULL COMMENT '1在架 0失效/7天未见',
   is_new                  TINYINT      NULL COMMENT '1=first_seen_date为当天',
@@ -377,3 +481,24 @@ CREATE TABLE IF NOT EXISTS ads_crawl_stat (
   PRIMARY KEY (run_id, platform),
   KEY idx_crawl_stat_date (crawl_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='采集运行统计';
+
+-- ------------------------------------------------------------
+-- 10. 指标口径字典
+--     只登记定义，不存指标值；指标值由各层现算。
+--     14 条指标记录见 migrations/004_dim_metric.sql。
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS dim_metric (
+  metric_name    VARCHAR(64)  NOT NULL COMMENT '指标英文名，全库唯一',
+  display_name   VARCHAR(64)  NOT NULL COMMENT '中文名',
+  definition     VARCHAR(512) NOT NULL COMMENT '一句话定义',
+  formula        VARCHAR(512) NOT NULL COMMENT '计算式',
+  grain          VARCHAR(32)  NOT NULL COMMENT '粒度：run / day / week / snapshot',
+  period_type    VARCHAR(16)  NOT NULL COMMENT 'asof 时点 / period 期间',
+  source_table   VARCHAR(64)  NOT NULL COMMENT '取数主表',
+  rule_version   VARCHAR(32)  NOT NULL COMMENT '口径所属版本',
+  effective_from DATE         NOT NULL COMMENT '生效日期',
+  note           VARCHAR(256) DEFAULT NULL COMMENT '边界说明、已知限制',
+  updated_at     TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (metric_name),
+  KEY idx_metric_grain (grain, period_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='指标口径字典';

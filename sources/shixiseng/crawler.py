@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
 """实习僧采集：只负责抓原文 + 写 ods_crawl_log，不做字段解析。"""
 
+import os
 import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
 import requests
@@ -19,6 +22,18 @@ HEADERS = {
 
 PAGE_SIZE = 20
 REQUEST_INTERVAL = 1.0
+# 详情并发数：串行时 2s/条，8 并发约 0.3s/条。太高容易触发风控。
+DETAIL_WORKERS = int(os.getenv('JOB_MATCH_DETAIL_WORKERS', '6'))
+_local = threading.local()
+
+
+def _thread_session():
+    """每个线程一个 Session：requests.Session 不保证线程安全。"""
+    session = getattr(_local, 'session', None)
+    if session is None:
+        session = requests.Session()
+        _local.session = session
+    return session
 
 
 def _safe_name(value):
@@ -100,21 +115,19 @@ def crawl(keyword, city, limit, batch_id=None, job_type=None, max_pages=3):
         if not page_ids:
             break
 
-        for job_id in page_ids:
-            seen.add(job_id)
-
+        def fetch(job_id):
+            """抓一条详情，返回 success / empty / failed。用线程自己的 Session。"""
             detail_url = 'https://www.shixiseng.com/intern/%s' % job_id
-            detail_html, detail_status, detail_error = _get(session, detail_url)
+            detail_html, detail_status, detail_error = _get(_thread_session(), detail_url)
 
             if detail_html is None:
                 log_request(
                     batch_id=batch_id, platform='shixiseng', data_type='detail',
-                    keyword=keyword, city_param=city, job_type_param=job_type, url=detail_url,
+                    keyword=keyword, city_param=city, job_type_param=job_type, page_no=page, url=detail_url,
                     http_status=detail_status, status='failed',
                     error_msg=detail_error,
                 )
-                stats['detail_failed'] += 1
-                continue
+                return 'failed'
 
             rel, md5 = save_raw(
                 'shixiseng', batch_id, 'detail', job_id, detail_html)
@@ -122,25 +135,30 @@ def crawl(keyword, city, limit, batch_id=None, job_type=None, max_pages=3):
             if is_unavailable(detail_html):
                 log_request(
                     batch_id=batch_id, platform='shixiseng', data_type='detail',
-                    keyword=keyword, city_param=city, job_type_param=job_type, url=detail_url,
+                    keyword=keyword, city_param=city, job_type_param=job_type, page_no=page, url=detail_url,
                     file_path=rel, content_hash=md5, http_status=detail_status,
                     status='empty',
                     error_msg='岗位已失效',
                 )
-                stats['detail_empty'] += 1
-                print('  ⏭ 失效：%s' % job_id)
-            else:
-                log_request(
-                    batch_id=batch_id, platform='shixiseng', data_type='detail',
-                    keyword=keyword, city_param=city, job_type_param=job_type, url=detail_url,
-                    file_path=rel, content_hash=md5, http_status=detail_status,
-                    status='success',
-                )
-                stats['detail_success'] += 1
-                stats['jobs'] += 1
-                print('  ✅ %s' % job_id)
+                return 'empty'
 
-            time.sleep(REQUEST_INTERVAL)
+            log_request(
+                batch_id=batch_id, platform='shixiseng', data_type='detail',
+                keyword=keyword, city_param=city, job_type_param=job_type, url=detail_url,
+                file_path=rel, content_hash=md5, http_status=detail_status,
+                status='success',
+            )
+            return 'success'
+
+        for job_id in page_ids:
+            seen.add(job_id)
+
+        with ThreadPoolExecutor(max_workers=DETAIL_WORKERS) as pool:
+            results = list(pool.map(fetch, page_ids))
+        stats['detail_success'] += results.count('success')
+        stats['detail_empty'] += results.count('empty')
+        stats['detail_failed'] += results.count('failed')
+        stats['jobs'] += results.count('success')
 
         time.sleep(REQUEST_INTERVAL)
 

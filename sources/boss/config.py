@@ -28,10 +28,12 @@ co.set_argument('--disable-blink-features=AutomationControlled')
 # 固定调试端口：面板/采集/投递都接同一个浏览器，共用一份登录 cookie
 co.set_local_port(9222)
 
-MAX_PAGES = 10
-SLEEP_PAGE = 1.5
-SLEEP_DETAIL = 3.0
-LOGIN_TIMEOUT = 180
+# 列表/详情都在等真实接口响应（listen.wait），固定 sleep 只是防封保险。
+# 原来 1.5 / 3.0 秒是无条件等待，页面对了也要等满，占了大半耗时。
+SLEEP_PAGE = 0.5
+SLEEP_DETAIL = 0.8
+# 大量请求后 BOSS 会踢登录态；等太久通常也等不到扫码，快速失败更利于暴露问题
+LOGIN_TIMEOUT = 60
 
 
 def resolve_city(name):

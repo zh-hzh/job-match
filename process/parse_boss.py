@@ -1,93 +1,109 @@
 # -*- coding: utf-8 -*-
-"""BOSS ODS 解析：读原始列表/详情 JSON → 写 ods_boss_job。"""
+"""BOSS ODS 解析：读原始列表/详情 JSON → 写 ods_boss_job_list / ods_boss_job_detail。"""
 
 import json
 import os
 from datetime import date
 
 from common.config import RAW_DIR
-from common.db import execute, query
-from sources.boss.parser import job_key_from_url, parse_detail, parse_list_job
+from common.db import execute, executemany, query
+from sources.boss.parser import parse_detail_item, parse_list_item
 
-PARSER_VERSION = 'v1'
+LIST_FIELDS = (
+    'encryptJobId', 'jobName', 'brandName', 'salaryDesc', 'jobExperience',
+    'jobDegree', 'jobLabels', 'jobType', 'cityName', 'city', 'areaDistrict',
+    'businessDistrict', 'skills', 'welfareList', 'brandIndustry', 'brandStage',
+    'brandStageName', 'brandScale', 'brandScaleName', 'industry', 'bossName',
+    'bossTitle', 'bossOnline', 'bossCert', 'goldHunter', 'jobValidStatus',
+    'proxyJob', 'proxyType', 'daysPerWeekDesc', 'leastMonthDesc', 'gps',
+    'itemId', 'isShield', 'outland', 'anonymous', 'lid', 'encryptBrandId',
+    'encryptBossId', 'securityId', 'expectId', 'bossAvatar', 'brandLogo',
+    'iconWord', 'iconFlagList', 'afterNameIcons', 'beforeNameIcons',
+    'showTopPosition', 'contact', 'optimal', 'atsDirectPost',
+)
+LIST_SYS_FIELDS = (
+    'sys_batch_id', 'sys_crawl_date', 'sys_keyword', 'sys_city_param',
+    'sys_page_no', 'sys_job_type_param', 'sys_raw_file', 'sys_content_hash',
+    'sys_fetched_at', 'sys_crawl_log_id',
+)
+DETAIL_FIELDS = (
+    'encryptId', 'jobName', 'positionName', 'position', 'locationName',
+    'location', 'locationUrl', 'experienceName', 'degreeName', 'jobType',
+    'salaryDesc', 'payTypeDesc', 'postDescription', 'address',
+    'encryptAddressId', 'longitude', 'latitude', 'showSkills', 'invalidStatus',
+    'jobStatusDesc', 'proxyJob', 'proxyType', 'recruitmentCountDesc',
+    'anonymous', 'encryptUserId', 'brandName', 'industryName', 'industry',
+    'stageName', 'stage', 'scaleName', 'scale', 'introduce', 'labels',
+    'activeTime', 'encryptBrandId', 'customerBrandName',
+    'customerBrandStageName', 'visibleBrandInfo', 'focusBrand', 'bossInfo_name',
+    'bossInfo_title', 'activeTimeDesc', 'bossInfo_bossOnline',
+    'bossInfo_brandName', 'certificated', 'bossSource', 'staticMapUrl',
+    'pcStaticMapUrl', 'baiduStaticMapUrl', 'baiduPcStaticMapUrl',
+    'overseasAddressList', 'overseasInfo', 'logo', 'tiny', 'large',
+    'tagIconUrl', 'avatarStickerUrl',
+)
+DETAIL_SYS_FIELDS = (
+    'sys_trigger_list_id', 'sys_batch_id', 'sys_crawl_date', 'sys_raw_file',
+    'sys_content_hash', 'sys_fetched_at', 'sys_crawl_log_id',
+)
 
-INSERT_SQL = """
-    INSERT INTO ods_boss_job
-      (crawl_log_id, batch_id, platform, job_key, url, raw_file,
-       content_hash, parser_version, crawl_date,
-       title, city_name, area, business_area, address, company,
-       salary_raw, experience_raw, degree_raw, job_type_raw,
-       days_per_week_raw, intern_duration_raw,
-       industry, company_stage, company_scale,
-       skills_raw, welfare_raw, location_raw,
-       jd_text, company_info,
-       is_invalid, is_proxy_hire,
-       hr_active, hr_online, hr_title, hr_name, hr_company)
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-            %s, %s, %s, %s, %s, %s)
-    ON DUPLICATE KEY UPDATE
-      raw_file = VALUES(raw_file),
-      content_hash = VALUES(content_hash),
-      parser_version = VALUES(parser_version),
-      title = VALUES(title),
-      city_name = VALUES(city_name),
-      area = VALUES(area),
-      business_area = VALUES(business_area),
-      address = VALUES(address),
-      company = VALUES(company),
-      salary_raw = VALUES(salary_raw),
-      experience_raw = VALUES(experience_raw),
-      degree_raw = VALUES(degree_raw),
-      job_type_raw = VALUES(job_type_raw),
-      days_per_week_raw = VALUES(days_per_week_raw),
-      intern_duration_raw = VALUES(intern_duration_raw),
-      industry = VALUES(industry),
-      company_stage = VALUES(company_stage),
-      company_scale = VALUES(company_scale),
-      skills_raw = VALUES(skills_raw),
-      welfare_raw = VALUES(welfare_raw),
-      location_raw = VALUES(location_raw),
-      jd_text = VALUES(jd_text),
-      company_info = VALUES(company_info),
-      is_invalid = VALUES(is_invalid),
-      is_proxy_hire = VALUES(is_proxy_hire),
-      hr_active = VALUES(hr_active),
-      hr_online = VALUES(hr_online),
-      hr_title = VALUES(hr_title),
-      hr_name = VALUES(hr_name),
-      hr_company = VALUES(hr_company)
+
+def _insert_sql(table, fields, sys_fields, key_fields):
+    columns = list(fields) + list(sys_fields)
+    quoted = ', '.join('`%s`' % c for c in columns)
+    marks = ', '.join(['%s'] * len(columns))
+    updates = ', '.join('`%s` = VALUES(`%s`)' % (c, c)
+                        for c in columns if c not in key_fields)
+    return ('INSERT INTO %s (%s) VALUES (%s) ON DUPLICATE KEY UPDATE %s'
+            % (table, quoted, marks, updates))
+
+
+LIST_SQL = _insert_sql(
+    'ods_boss_job_list', LIST_FIELDS, LIST_SYS_FIELDS,
+    ('encryptJobId', 'sys_raw_file'),
+)
+DETAIL_SQL = _insert_sql(
+    'ods_boss_job_detail', DETAIL_FIELDS, DETAIL_SYS_FIELDS, ('encryptId',),
+)
+
+# 详情行溯源：优先取同批次触发它的列表行，没有则退回该岗位最早的一条列表行
+TRIGGER_SQL = """
+    UPDATE ods_boss_job_detail d
+    SET d.sys_trigger_list_id = COALESCE(
+      (SELECT MIN(l.sys_id) FROM ods_boss_job_list l
+       WHERE l.encryptJobId = d.encryptId AND l.sys_batch_id = d.sys_batch_id),
+      (SELECT MIN(l.sys_id) FROM ods_boss_job_list l
+       WHERE l.encryptJobId = d.encryptId)
+    )
+    WHERE d.sys_trigger_list_id IS NULL AND d.sys_batch_id = %s
 """
 
 
-def _insert(row, log, crawl_date):
-    execute(INSERT_SQL, (
-        log['id'], log['batch_id'], 'boss', row.get('job_key', ''),
-        row.get('url', ''), log['file_path'],
-        log['content_hash'], PARSER_VERSION, crawl_date,
-        row.get('title', ''), row.get('city_name', ''), row.get('area', ''),
-        row.get('business_area', ''), row.get('address', ''),
-        row.get('company', ''), row.get('salary_raw', ''),
-        row.get('experience_raw', ''), row.get('degree_raw', ''),
-        row.get('job_type_raw', ''),
-        row.get('days_per_week_raw', ''), row.get('intern_duration_raw', ''),
-        row.get('industry', ''), row.get('company_stage', ''),
-        row.get('company_scale', ''), row.get('skills_raw', ''),
-        row.get('welfare_raw', ''), row.get('location_raw', ''),
-        row.get('jd_text', ''), row.get('company_info', ''),
-        row.get('is_invalid', ''), row.get('is_proxy_hire', ''),
-        row.get('hr_active', ''), row.get('hr_online', ''),
-        row.get('hr_title', ''), row.get('hr_name', ''),
-        row.get('hr_company', ''),
-    ))
+def _list_values(row, log, crawl_date):
+    values = [row.get(c) for c in LIST_FIELDS]
+    values.extend([
+        log['batch_id'], crawl_date, log['keyword'], log['city_param'],
+        log['page_no'], log['job_type_param'], log['file_path'],
+        log['content_hash'], log['fetched_at'], log['id'],
+    ])
+    return tuple(values)
+
+
+def _detail_values(row, log, crawl_date):
+    values = [row.get(c) for c in DETAIL_FIELDS]
+    values.extend([
+        None, log['batch_id'], crawl_date, log['file_path'],
+        log['content_hash'], log['fetched_at'], log['id'],
+    ])
+    return tuple(values)
 
 
 def parse_batch(batch_id):
     """解析一个批次里所有成功的列表/详情原文，返回写入/更新行数。"""
     logs = query(
         """
-        SELECT id, batch_id, data_type, url, file_path, content_hash, fetched_at
+        SELECT id, batch_id, data_type, keyword, city_param, job_type_param,
+               page_no, url, file_path, content_hash, fetched_at
         FROM ods_crawl_log
         WHERE platform = 'boss'
           AND batch_id = %s
@@ -113,22 +129,25 @@ def parse_batch(batch_id):
 
         if log['data_type'] == 'list':
             jobs = (body.get('zpData') or {}).get('jobList') or []
+            rows = []
             for job in jobs:
-                row = parse_list_job(job)
-                if not row['job_key']:
+                row = parse_list_item(job)
+                if not row['encryptJobId']:
                     continue
-                _insert(row, log, crawl_date)
-                written += 1
+                rows.append(_list_values(row, log, crawl_date))
+            executemany(LIST_SQL, rows)
+            written += len(rows)
 
         elif log['data_type'] == 'detail':
             zp = body.get('zpData') or {}
-            row = parse_detail(zp)
-            row['job_key'] = job_key_from_url(log['url'])
-            row['url'] = log['url']
-            if not row['job_key']:
+            row = parse_detail_item(zp)
+            if not row['encryptId']:
                 continue
-            _insert(row, log, crawl_date)
+            executemany(DETAIL_SQL, [_detail_values(row, log, crawl_date)])
             written += 1
+
+    # 详情先入库、列表后解析的批次也能补上指针
+    execute(TRIGGER_SQL, (batch_id,))
 
     print('BOSS ODS 解析完成：%d 条（batch=%s）' % (written, batch_id))
     return written

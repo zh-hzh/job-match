@@ -3,34 +3,41 @@
 
 import json
 import re
+import sys
 import time
 from urllib.parse import quote
 
 from DrissionPage import WebPage
 
 from common.browser_session import focus_browser
+from common.db import query
 from common.raw_store import log_request, new_batch_id, save_raw
 from .config import (
-    LOGIN_TIMEOUT, MAX_PAGES, SLEEP_DETAIL, SLEEP_PAGE, USER_DATA_DIR, co, resolve_city,
+    LOGIN_TIMEOUT, SLEEP_DETAIL, SLEEP_PAGE, USER_DATA_DIR, co, resolve_city,
 )
 
 LIST_API = 'zpgeek/search/joblist.json'
 DETAIL_API = 'job/detail.json'
+# 翻页交给接口的 hasMore 决定；这个上限只是接口异常时防死循环。
+PAGE_GUARD = 200
 
 
 def _safe_name(value):
     return re.sub(r'[\\/:*?"<>|\s]+', '_', value or '').strip('_') or 'all'
 
 
-def _is_intern_job(job):
-    """按 BOSS jobType 判断是否实习：4 实习，0 社招，5 校招需结合标题。"""
-    code = job.get('jobType')
-    title = job.get('jobName') or ''
-    if code == 4:
-        return True
-    if code == 0:
+def _detail_done(job_key):
+    """同一天已经入库过详情的岗位不再重复请求（跨关键词/城市去重）。"""
+    try:
+        rows = query(
+            'SELECT 1 AS x FROM ods_boss_job_detail '
+            'WHERE encryptId = %s AND sys_crawl_date = CURDATE() LIMIT 1',
+            (job_key,),
+        )
+        return bool(rows)
+    except Exception:
+        # 表还没建/查询失败时不跳过，宁可多抓一次
         return False
-    return '实习' in title or 'intern' in title.lower()
 
 
 def _need_login(page):
@@ -100,8 +107,7 @@ def _body(response):
     return body if isinstance(body, dict) else None
 
 
-def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None,
-                  with_detail=True):
+def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None):
     city_code = resolve_city(city)
     if not city_code:
         raise ValueError('认不出的城市：%s（可传城市名或 BOSS city code）' % city)
@@ -120,7 +126,7 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None,
     page.get(url)
     time.sleep(1)
 
-    for page_no in range(1, MAX_PAGES + 1):
+    for page_no in range(1, PAGE_GUARD + 1):
         if page_no == 1:
             r = page.listen.wait(timeout=10)
             if r is None:
@@ -140,7 +146,9 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None,
             )
             break
 
-        job_list = (body.get('zpData') or {}).get('jobList') or []
+        zp_data = body.get('zpData') or {}
+        job_list = zp_data.get('jobList') or []
+        has_more = bool(zp_data.get('hasMore'))
         rel, md5 = save_raw(
             'boss', batch_id, 'list',
             '%s_%s_p%d' % (_safe_name(keyword), _safe_name(city), page_no),
@@ -151,15 +159,18 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None,
             job_key = job.get('encryptJobId')
             if not job_key or job_key in seen:
                 continue
-            # 目标为实习时，列表里的社招岗只保留原文和 ODS 列表行，不进入详情队列
-            if job_type == '实习' and not _is_intern_job(job):
-                continue
             seen.add(job_key)
+            # 列表行无论什么岗位类型都会由解析阶段全量入库；
+            # 这里只决定详情队列：只抓实习岗（jobType=4）。
+            if job.get('jobType') != 4:
+                continue
             new_jobs.append({
                 'job_key': job_key,
                 'url': 'https://www.zhipin.com/job_detail/%s.html' % job_key,
+                # 列表接口已返回 securityId，详情可直接调接口，省掉整页 HTML 加载
+                'security_id': job.get('securityId'),
             })
-            if len(jobs) + len(new_jobs) >= limit:
+            if limit and len(jobs) + len(new_jobs) >= limit:
                 break
 
         log_request(
@@ -169,14 +180,13 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None,
             status='success' if job_list else 'empty',
         )
         stats['list_pages'] += 1
-        print('  · 第 %d 页：%d 条候选，计划抓 %d 条'
+        print('  · 第 %d 页：%d 条候选，计划抓 %d 条详情'
               % (page_no, len(job_list), len(new_jobs)))
 
-        if not job_list:
-            break
-
         jobs.extend(new_jobs)
-        if len(jobs) >= limit:
+        if not job_list or not has_more:
+            break
+        if limit and len(jobs) >= limit:
             break
         time.sleep(SLEEP_PAGE)
 
@@ -187,23 +197,33 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None,
 def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
     url = job['url']
     job_key = job['job_key']
+    if _detail_done(job_key):
+        stats['detail_skipped'] += 1
+        print('  · 跳过详情（今天已抓过）：%s' % job_key)
+        return
     try:
-        page.get(url)
-        html = page.html
-        m_sid = re.search(r"securityId:\s*'([^']+)'", html)
-        m_jid = re.search(r"job_id:\s*'([^']+)'", html)
-        if not m_sid or not m_jid:
-            log_request(
-                batch_id=batch_id, platform='boss', data_type='detail',
-                keyword=keyword, city_param=city, job_type_param=job_type, url=url,
-                status='failed',
-                error_msg='详情页取不到 securityId/job_id',
-            )
-            stats['detail_failed'] += 1
-            return
+        sid = job.get('security_id')
+        if not sid:
+            # 兜底：列表没带 securityId 时才加载详情页，从 HTML 里抠
+            page.get(url)
+            html = page.html
+            m_sid = re.search(r"securityId:\s*'([^']+)'", html)
+            m_jid = re.search(r"job_id:\s*'([^']+)'", html)
+            if not m_sid or not m_jid:
+                log_request(
+                    batch_id=batch_id, platform='boss', data_type='detail',
+                    keyword=keyword, city_param=city, job_type_param=job_type, url=url,
+                    status='failed',
+                    error_msg='详情页取不到 securityId/job_id',
+                )
+                stats['detail_failed'] += 1
+                return
+            sid, jid = m_sid.group(1), m_jid.group(1)
+        else:
+            jid = job_key
 
         api_url = ('https://www.zhipin.com/wapi/zpgeek/job/detail.json'
-                   '?securityId=%s&jobId=%s' % (m_sid.group(1), m_jid.group(1)))
+                   '?securityId=%s&jobId=%s' % (sid, jid))
         page.listen.start(DETAIL_API)
         page.get(api_url)
         r = page.listen.wait(timeout=8)
@@ -260,6 +280,7 @@ def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None):
         'list_pages': 0,
         'detail_success': 0,
         'detail_failed': 0,
+        'detail_skipped': 0,
         'jobs': 0,
     }
 
@@ -268,11 +289,20 @@ def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None):
     print('  [browser] 已连接，检查登录状态...', flush=True)
     try:
         if not _ensure_login(page):
-            print('  ❌ 登录未完成，停止采集', flush=True)
-            return batch_id, stats
+            # 退出码必须是失败，否则上游会把这一组当成成功，静默丢数据
+            print('  ❌ 登录未完成，本组合不计为成功', flush=True)
+            sys.exit(2)
 
-        jobs = _collect_list(page, keyword, city, limit, batch_id, stats, job_type,
-                             with_detail=with_detail)
+        # 采集标签页屏蔽图片/字体/媒体：只加快列表懒加载，不改抓取内容。
+        # 投递走另一个标签页，不受影响。
+        try:
+            page.set.blocked_urls(
+                '*.png', '*.jpg', '*.jpeg', '*.gif', '*.webp', '*.svg', '*.ico',
+                '*.woff', '*.woff2', '*.ttf', '*.mp4', '*.mp3')
+        except Exception as exc:
+            print('  [browser] 资源拦截未生效：%s' % exc, flush=True)
+
+        jobs = _collect_list(page, keyword, city, limit, batch_id, stats, job_type)
         if with_detail:
             for job in jobs:
                 _crawl_detail(page, job, keyword, city, batch_id, stats, job_type)

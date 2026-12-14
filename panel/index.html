@@ -63,6 +63,12 @@
     border-radius: 8px; background: #fdecc8; color: #8a5a00;
     font-size: 11px; vertical-align: middle;
   }
+  .row-stale td { opacity: .5; }
+  .stale-tag {
+    display: inline-block; margin-right: 6px; padding: 1px 6px;
+    border-radius: 8px; background: #f6d5d5; color: #96201f;
+    font-size: 11px; vertical-align: middle;
+  }
   .nowrap { white-space: nowrap; }
   .num { font-variant-numeric: tabular-nums; }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 999px;
@@ -302,10 +308,15 @@ function renderJobs() {
            <button class="btn small primary" data-action="confirm" data-platform="${esc(j.platform)}" data-key="${esc(j.job_key)}">确认</button>
            <button class="btn small" data-action="skip" data-platform="${esc(j.platform)}" data-key="${esc(j.job_key)}">跳过</button>
          </div>`;
+    const staleDays = j.stale_days;
+    const stale = j.is_active === 0 || (staleDays != null && staleDays >= 5);
+    const staleTag = j.is_active === 0
+      ? '<span class="stale-tag">已下线</span>'
+      : (stale ? `<span class="stale-tag">${staleDays} 天前</span>` : '');
     const title = j.url
-      ? `${isViewed(j.platform, j.job_key) ? '<span class="viewed-tag">已查看</span>' : ''}<a class="title" href="${esc(j.url)}" target="_blank" rel="noreferrer" onclick="return openJob(event, this.href, '${esc(j.platform)}', '${esc(j.job_key)}')">${esc(j.title)}</a>`
+      ? `${isViewed(j.platform, j.job_key) ? '<span class="viewed-tag">已查看</span>' : ''}${staleTag}<a class="title" href="${esc(j.url)}" target="_blank" rel="noreferrer" onclick="return openJob(event, this.href, '${esc(j.platform)}', '${esc(j.job_key)}')">${esc(j.title)}</a>`
       : `<span class="title">${esc(j.title)}</span>`;
-    return `<tr class="${isViewed(j.platform, j.job_key) ? 'row-viewed' : ''}">
+    return `<tr class="${isViewed(j.platform, j.job_key) ? 'row-viewed' : ''}${stale ? ' row-stale' : ''}">
       <td class="num">${j.rank_no || '-'}</td>
       <td class="num"><b>${j.score != null ? j.score : '-'}</b></td>
       <td>${esc(j.platform === 'boss' ? 'BOSS' : '实习僧')}</td>

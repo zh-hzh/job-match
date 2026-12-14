@@ -24,7 +24,7 @@ def main(argv=None):
     parser.add_argument('--keyword', required=True, help='搜索关键词')
     parser.add_argument('--city', default='全国', help='城市参数')
     parser.add_argument('--limit', type=int, default=20,
-                        help='每页最多抓多少条（BOSS 为该组合的详情上限）')
+                        help='BOSS 为该组合的详情上限（0=不限）；实习僧为每页条数')
     parser.add_argument('--max-pages', type=int, default=3,
                         help='实习僧最多翻多少页，每页最多 --limit 条')
     parser.add_argument('--batch-id', help='不填则自动生成')

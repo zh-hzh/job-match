@@ -13,9 +13,7 @@ from datetime import date
 
 from common.db import connect, execute, query
 from process.run_ads_eval import COLUMNS, evaluate
-from process.run_dwd import merge_platform, upsert_job
-
-ODS_TABLES = {'boss': 'ods_boss_job', 'shixiseng': 'ods_shixiseng_job'}
+from process.run_dwd import merge_platform, ods_source, upsert_job
 
 EVAL_UPSERT = """
     INSERT INTO ads_job_eval (%s)
@@ -34,12 +32,12 @@ def _new_rows(watermark):
     rows = query("""
         SELECT l.id, l.platform, o.job_key
         FROM ods_crawl_log l
-        JOIN ods_boss_job o ON o.crawl_log_id = l.id
+        JOIN ods_shixiseng_job o ON o.sys_crawl_log_id = l.id
         WHERE l.id > %s
         UNION ALL
-        SELECT l.id, l.platform, o.job_key
+        SELECT l.id, l.platform, o.encryptJobId AS job_key
         FROM ods_crawl_log l
-        JOIN ods_shixiseng_job o ON o.crawl_log_id = l.id
+        JOIN ods_boss_job_list o ON o.sys_batch_id = l.batch_id
         WHERE l.id > %s
         ORDER BY id
     """, (watermark, watermark))
@@ -53,15 +51,12 @@ def _new_rows(watermark):
 
 def _refresh_dwd(platform, job_keys):
     """只重算受影响的岗位；合并时仍读取这些岗位的全部历史 ODS 行。"""
-    table = ODS_TABLES.get(platform)
-    if not table or not job_keys:
+    if not job_keys:
         return 0
     keys = tuple(job_keys)
     marks = ','.join(['%s'] * len(keys))
     rows = query(f"""
-        SELECT j.*, l.job_type_param
-        FROM {table} j
-        LEFT JOIN ods_crawl_log l ON l.id = j.crawl_log_id
+        SELECT j.* FROM ({ods_source(platform)}) j
         WHERE j.job_key IN ({marks})
         ORDER BY j.job_key, j.crawl_date, j.id
     """, keys)

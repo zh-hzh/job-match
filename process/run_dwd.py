@@ -17,6 +17,113 @@ from common.db import execute, executemany, query, stream_query
 
 
 # ------------------------------------------------------------
+# ODS 数据源
+# BOSS 拆成列表/详情两张表后，DWD 用 UNION ALL 还原成「按岗位合并」的输入。
+# 这里只做列重命名和类型转换（如 jobType 数字 → 原文文本、标签 JSON → 空格文本），
+# 不加工业务口径；派生字段仍在 _build_row 里生成。
+# ------------------------------------------------------------
+
+def _json_tags(column):
+    """JSON 数组列 → 空格分隔文本（技能/福利匹配按空格切分）。"""
+    return ("TRIM(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(%s, '[]'), '[', ''), "
+            "']', ''), '\"', ''), ',', ' '))" % column)
+
+
+BOSS_ODS_UNION = """
+  SELECT
+    l.sys_id AS id,
+    l.sys_crawl_log_id AS crawl_log_id,
+    l.sys_batch_id AS batch_id,
+    l.sys_crawl_date AS crawl_date,
+    l.sys_job_type_param AS job_type_param,
+    l.encryptJobId AS job_key,
+    CONCAT('https://www.zhipin.com/job_detail/', l.encryptJobId, '.html') AS url,
+    l.jobName AS title,
+    l.brandName AS company,
+    l.cityName AS city_name,
+    l.areaDistrict AS area,
+    l.businessDistrict AS business_area,
+    NULL AS address,
+    l.salaryDesc AS salary_raw,
+    l.jobExperience AS experience_raw,
+    l.jobDegree AS degree_raw,
+    CAST(l.jobType AS CHAR) AS job_type_raw,
+    l.daysPerWeekDesc AS days_per_week_raw,
+    l.leastMonthDesc AS intern_duration_raw,
+    l.brandIndustry AS industry,
+    l.brandStageName AS company_stage,
+    l.brandScaleName AS company_scale,
+    %s AS skills_raw,
+    %s AS welfare_raw,
+    NULL AS jd_text,
+    NULL AS company_info,
+    CASE WHEN l.jobValidStatus IS NULL THEN NULL
+         WHEN l.jobValidStatus = 1 THEN '否' ELSE '是' END AS is_invalid,
+    CASE WHEN l.proxyJob IS NULL THEN NULL
+         WHEN l.proxyJob = 1 THEN '是' ELSE '否' END AS is_proxy_hire,
+    NULL AS hr_active,
+    CASE WHEN l.bossOnline IS NULL THEN NULL
+         WHEN l.bossOnline = 1 THEN '是' ELSE '否' END AS hr_online,
+    l.bossTitle AS hr_title,
+    l.bossName AS hr_name,
+    l.brandName AS hr_company
+  FROM ods_boss_job_list l
+  UNION ALL
+  SELECT
+    0 AS id,
+    d.sys_crawl_log_id AS crawl_log_id,
+    d.sys_batch_id AS batch_id,
+    d.sys_crawl_date AS crawl_date,
+    NULL AS job_type_param,
+    d.encryptId AS job_key,
+    CONCAT('https://www.zhipin.com/job_detail/', d.encryptId, '.html') AS url,
+    d.jobName AS title,
+    d.brandName AS company,
+    d.locationName AS city_name,
+    NULL AS area,
+    NULL AS business_area,
+    d.address AS address,
+    d.salaryDesc AS salary_raw,
+    d.experienceName AS experience_raw,
+    d.degreeName AS degree_raw,
+    CAST(d.jobType AS CHAR) AS job_type_raw,
+    NULL AS days_per_week_raw,
+    NULL AS intern_duration_raw,
+    d.industryName AS industry,
+    d.stageName AS company_stage,
+    d.scaleName AS company_scale,
+    %s AS skills_raw,
+    %s AS welfare_raw,
+    d.postDescription AS jd_text,
+    d.introduce AS company_info,
+    CASE WHEN d.invalidStatus IS NULL THEN NULL
+         WHEN d.invalidStatus = 1 THEN '是' ELSE '否' END AS is_invalid,
+    CASE WHEN d.proxyJob IS NULL THEN NULL
+         WHEN d.proxyJob = 1 THEN '是' ELSE '否' END AS is_proxy_hire,
+    d.activeTimeDesc AS hr_active,
+    CASE WHEN d.bossInfo_bossOnline IS NULL THEN NULL
+         WHEN d.bossInfo_bossOnline = 1 THEN '是' ELSE '否' END AS hr_online,
+    d.bossInfo_title AS hr_title,
+    d.bossInfo_name AS hr_name,
+    d.bossInfo_brandName AS hr_company
+  FROM ods_boss_job_detail d
+""" % (_json_tags('l.skills'), _json_tags('l.welfareList'),
+       _json_tags('d.showSkills'), _json_tags('d.labels'))
+
+SHIXISENG_ODS_SOURCE = """
+  SELECT o.*, l.job_type_param
+  FROM ods_shixiseng_job o
+  LEFT JOIN ods_crawl_log l ON l.id = o.sys_crawl_log_id
+"""
+
+
+def ods_source(platform):
+    """DWD 读取某平台 ODS 的 SELECT 语句（列名已对齐 DWD 合并逻辑）。"""
+    return BOSS_ODS_UNION if platform == 'boss' else SHIXISENG_ODS_SOURCE
+
+
+
+# ------------------------------------------------------------
 # 解析规则
 # ------------------------------------------------------------
 
@@ -348,12 +455,14 @@ SNAPSHOT_SQL = """
       snapshot_date, platform, job_key, title, company, city_name, job_type,
       salary_type, salary_min, salary_max, salary_monthly_min, salary_monthly_max,
       exp_min_years, days_per_week, intern_duration_months, degree_level,
+      jd_text, hr_name, hr_title,
       company_size_level, is_active, is_new
     )
     SELECT
       CURDATE(), platform, job_key, title, company, city_name, job_type,
       salary_type, salary_min, salary_max, salary_monthly_min, salary_monthly_max,
       exp_min_years, days_per_week, intern_duration_months, degree_level,
+      jd_text, hr_name, hr_title,
       company_size_level, is_active,
       CASE WHEN first_seen_date = CURDATE() THEN 1 ELSE 0 END
     FROM dwd_job
@@ -367,6 +476,8 @@ SNAPSHOT_SQL = """
       exp_min_years = VALUES(exp_min_years), days_per_week = VALUES(days_per_week),
       intern_duration_months = VALUES(intern_duration_months),
       degree_level = VALUES(degree_level),
+      jd_text = VALUES(jd_text), hr_name = VALUES(hr_name),
+      hr_title = VALUES(hr_title),
       company_size_level = VALUES(company_size_level),
       is_active = VALUES(is_active), is_new = VALUES(is_new)
 """
@@ -440,21 +551,44 @@ def build_crawl_stats():
         current['finished_at'] = max(current['finished_at'], b['finished_at'])
         current['failed_requests'] += int(b['failed_requests'] or 0)
 
-    tables = {'boss': 'ods_boss_job', 'shixiseng': 'ods_shixiseng_job'}
     execute("DELETE FROM ads_crawl_stat WHERE crawl_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)")
     count = 0
     for s in sessions:
-        table = tables.get(s['platform'])
-        if not table or not s['batches']:
+        if s['platform'] not in ('boss', 'shixiseng') or not s['batches']:
             continue
         marks = ','.join(['%s'] * len(s['batches']))
         params = tuple(s['batches'])
-        agg = query(f"""
-            SELECT COUNT(*) AS raw_rows, COUNT(DISTINCT o.job_key) AS unique_jobs
-            FROM {table} o
-            JOIN ods_crawl_log l ON l.id = o.crawl_log_id
-            WHERE l.platform = %s AND l.batch_id IN ({marks})
-        """, (s['platform'],) + params)[0]
+        if s['platform'] == 'boss':
+            agg = query(f"""
+                SELECT COUNT(*) AS raw_rows, COUNT(DISTINCT job_key) AS unique_jobs
+                FROM (
+                  SELECT encryptJobId AS job_key FROM ods_boss_job_list
+                  WHERE sys_batch_id IN ({marks})
+                  UNION ALL
+                  SELECT encryptId FROM ods_boss_job_detail
+                  WHERE sys_batch_id IN ({marks})
+                ) x
+            """, params * 2)[0]
+            keys_sub = (
+                f"SELECT encryptJobId AS job_key FROM ods_boss_job_list "
+                f"WHERE sys_batch_id IN ({marks}) "
+                f"UNION SELECT encryptId FROM ods_boss_job_detail "
+                f"WHERE sys_batch_id IN ({marks})"
+            )
+            keys_params = params * 2
+        else:
+            agg = query(f"""
+                SELECT COUNT(*) AS raw_rows, COUNT(DISTINCT o.job_key) AS unique_jobs
+                FROM ods_shixiseng_job o
+                JOIN ods_crawl_log l ON l.id = o.sys_crawl_log_id
+                WHERE l.platform = %s AND l.batch_id IN ({marks})
+            """, (s['platform'],) + params)[0]
+            keys_sub = (
+                f"SELECT o.job_key FROM ods_shixiseng_job o "
+                f"JOIN ods_crawl_log l ON l.id = o.sys_crawl_log_id "
+                f"WHERE l.platform = %s AND l.batch_id IN ({marks})"
+            )
+            keys_params = (s['platform'],) + params
         if not agg['raw_rows']:
             continue
         batch_date = s['started_at'].date()
@@ -464,12 +598,8 @@ def build_crawl_stats():
               SUM(d.first_seen_date < %s) AS updated_jobs,
               SUM(d.is_active = 0) AS invalid_jobs
             FROM dwd_job d
-            WHERE d.platform = %s AND d.job_key IN (
-              SELECT o.job_key FROM {table} o
-              JOIN ods_crawl_log l ON l.id = o.crawl_log_id
-              WHERE l.platform = %s AND l.batch_id IN ({marks})
-            )
-        """, (batch_date, batch_date, s['platform'], s['platform']) + params)[0]
+            WHERE d.platform = %s AND d.job_key IN ({keys_sub})
+        """, (batch_date, batch_date, s['platform']) + keys_params)[0]
         duration = int((s['finished_at'] - s['started_at']).total_seconds())
         run_id = 'run_' + s['started_at'].strftime('%Y%m%d_%H%M')
         execute(STAT_SQL, (
@@ -484,17 +614,12 @@ def build_crawl_stats():
     print(f"ads_crawl_stat 写入 {count} 次采集运行")
 
 
-ODS_TABLES = {'boss': 'ods_boss_job', 'shixiseng': 'ods_shixiseng_job'}
-
-
 def refresh_platform(platform, full=False):
     """按 job_key 顺序流式读 ODS、合并后批量写 dwd_job，返回写入岗位数。"""
     date_filter = "" if full else "WHERE j.crawl_date = CURDATE() "
     sql = (
-        "SELECT j.*, l.job_type_param FROM %s j "
-        "LEFT JOIN ods_crawl_log l ON l.id = j.crawl_log_id " % ODS_TABLES[platform]
-        + date_filter +
-        "ORDER BY j.job_key, j.crawl_date, j.id"
+        "SELECT j.* FROM (%s) j %s ORDER BY j.job_key, j.crawl_date, j.id"
+        % (ods_source(platform), date_filter)
     )
     existing = {}
     if not full:
@@ -522,8 +647,15 @@ def crawled_today(platform, min_rows=500):
     采集失败时会话可能只写入几十行甚至 0 行，这种情况不能据此判定岗位失效，
     否则会把仍然在线的岗位当成下架清理掉。
     """
-    table = 'ods_%s_job' % platform
-    rows = query("SELECT COUNT(*) AS c FROM %s WHERE crawl_date = CURDATE()" % table)
+    if platform == 'boss':
+        rows = query("""
+            SELECT
+              (SELECT COUNT(*) FROM ods_boss_job_list WHERE sys_crawl_date = CURDATE())
+            + (SELECT COUNT(*) FROM ods_boss_job_detail WHERE sys_crawl_date = CURDATE()) AS c
+        """)
+    else:
+        rows = query("SELECT COUNT(*) AS c FROM ods_shixiseng_job "
+                     "WHERE crawl_date = CURDATE()")
     return int(rows[0]['c']) >= min_rows
 
 
@@ -534,20 +666,24 @@ def main(full=False):
 
     execute(SNAPSHOT_SQL)
     # 增量模式不会重新计算未出现在今天的岗位，这里统一把 N 天没再出现的岗位置为失效。
-    # 但只有当天采集正常跑过的平台才敢判定：否则“没采到”会被误当成“岗位下架”。
+    # 基准日取「该平台最后一次采集成功日」而不是 CURDATE()：
+    # 用 CURDATE() 时，今天没采集会让条件永远不满足，已下架岗位一直留在池子里。
     inactive_days = int(os.getenv('JOB_MATCH_INACTIVE_DAYS', '7'))
     health = {p: crawled_today(p) for p in ('boss', 'shixiseng')}
-    alive = [p for p, ok in health.items() if ok]
-    if alive:
-        execute(
-            "UPDATE dwd_job SET is_active = 0 "
-            "WHERE is_active = 1 AND platform IN (%s) "
-            "AND last_seen_date < CURDATE() - INTERVAL %%s DAY"
-            % ','.join(['%s'] * len(alive)),
-            tuple(alive) + (inactive_days,))
     for p, ok in health.items():
+        base = query("SELECT DATE(MAX(created_at)) AS d FROM ods_crawl_log "
+                     "WHERE platform = %s AND status = 'success'", (p,))[0]['d']
+        if not base:
+            print(f'[dwd] {p} 没有成功采集记录，跳过失效判定')
+            continue
         if not ok:
-            print(f'[dwd] {p} 今天没有采到数据，跳过失效判定')
+            print(f'[dwd] {p} 今天未采集，按最后采集日 {base} 判定失效')
+        n = execute(
+            "UPDATE dwd_job SET is_active = 0 "
+            "WHERE platform = %s AND is_active = 1 "
+            "AND last_seen_date <= DATE_SUB(%s, INTERVAL %s DAY)",
+            (p, base, inactive_days))
+        print(f'[dwd] {p} 置为失效 {n} 个（基准日 {base}，阈值 {inactive_days} 天）')
     # 同日重跑时，已从活跃变为失效的岗位也要同步掉，避免快照残留旧状态
     execute(SNAPSHOT_SYNC_SQL)
 
