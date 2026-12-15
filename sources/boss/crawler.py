@@ -116,6 +116,9 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None):
            % (city_code, quote(keyword)))
     # 搜实习时必须带上求职类型，否则返回结果九成是社招全职，
     # 实习岗会被挤到十几页之后，详情队列也凑不满。
+    # 实测「数据开发/上海」：无参数第一页 15 条里只有 1 条 jobType=4；
+    # 加参数后同一页 7 条实习，第一页即可凑满详情队列。
+    # 注意这不是严格过滤（仍会混入少量全职），详情队列仍用 _is_intern_job 兜底。
     if job_type == '实习':
         url += '&jobType=4'
     print('\nBOSS 列表：%s / %s（city=%s）' % (keyword, city, city_code))
@@ -173,12 +176,15 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None):
             if limit and len(jobs) + len(new_jobs) >= limit:
                 break
 
-        log_request(
+        list_log_id = log_request(
             batch_id=batch_id, platform='boss', data_type='list',
             keyword=keyword, city_param=city, job_type_param=job_type, page_no=page_no, url=url,
             file_path=rel, content_hash=md5, http_status=200,
             status='success' if job_list else 'empty',
+            candidate_count=len(job_list), fetched_count=len(new_jobs),
         )
+        for item in new_jobs:
+            item['list_log_id'] = list_log_id
         stats['list_pages'] += 1
         print('  · 第 %d 页：%d 条候选，计划抓 %d 条详情'
               % (page_no, len(job_list), len(new_jobs)))
@@ -213,6 +219,7 @@ def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
                 log_request(
                     batch_id=batch_id, platform='boss', data_type='detail',
                     keyword=keyword, city_param=city, job_type_param=job_type, url=url,
+                    parent_log_id=job.get('list_log_id'), fetched_count=1,
                     status='failed',
                     error_msg='详情页取不到 securityId/job_id',
                 )
@@ -234,6 +241,7 @@ def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
             log_request(
                 batch_id=batch_id, platform='boss', data_type='detail',
                 keyword=keyword, city_param=city, job_type_param=job_type, url=url,
+                parent_log_id=job.get('list_log_id'), fetched_count=1,
                 status='failed',
                 error_msg='详情接口无响应',
             )
@@ -246,6 +254,7 @@ def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
         log_request(
             batch_id=batch_id, platform='boss', data_type='detail',
             keyword=keyword, city_param=city, job_type_param=job_type, url=url,
+            parent_log_id=job.get('list_log_id'), fetched_count=1,
             file_path=rel, content_hash=md5, http_status=200,
             status='success',
         )
@@ -260,6 +269,7 @@ def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
         log_request(
             batch_id=batch_id, platform='boss', data_type='detail',
             keyword=keyword, city_param=city, job_type_param=job_type, url=url,
+            parent_log_id=job.get('list_log_id'), fetched_count=1,
             status='failed',
             error_msg=str(exc)[:255],
         )
@@ -296,9 +306,11 @@ def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None):
         # 采集标签页屏蔽图片/字体/媒体：只加快列表懒加载，不改抓取内容。
         # 投递走另一个标签页，不受影响。
         try:
-            page.set.blocked_urls(
+            # 只拦图片/视频：BOSS 薪资数字用自定义字体渲染，拦 woff/ttf 会让
+            # 页面显示成方块（不影响 JSON 接口数据，但影响人工核对页面）。
+            page.set.blocked_urls([
                 '*.png', '*.jpg', '*.jpeg', '*.gif', '*.webp', '*.svg', '*.ico',
-                '*.woff', '*.woff2', '*.ttf', '*.mp4', '*.mp3')
+                '*.mp4', '*.mp3'])
         except Exception as exc:
             print('  [browser] 资源拦截未生效：%s' % exc, flush=True)
 

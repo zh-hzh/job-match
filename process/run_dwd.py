@@ -111,7 +111,16 @@ BOSS_ODS_UNION = """
        _json_tags('d.showSkills'), _json_tags('d.labels'))
 
 SHIXISENG_ODS_SOURCE = """
-  SELECT o.*, l.job_type_param
+  SELECT o.*,
+         o.sys_crawl_log_id AS crawl_log_id,
+         o.sys_batch_id AS batch_id,
+         o.sys_platform AS platform,
+         o.sys_crawl_date AS crawl_date,
+         o.sys_raw_file AS raw_file,
+         o.sys_content_hash AS content_hash,
+         o.sys_parser_version AS parser_version,
+         o.sys_created_at AS created_at,
+         l.job_type_param
   FROM ods_shixiseng_job o
   LEFT JOIN ods_crawl_log l ON l.id = o.sys_crawl_log_id
 """
@@ -655,7 +664,7 @@ def crawled_today(platform, min_rows=500):
         """)
     else:
         rows = query("SELECT COUNT(*) AS c FROM ods_shixiseng_job "
-                     "WHERE crawl_date = CURDATE()")
+                     "WHERE sys_crawl_date = CURDATE()")
     return int(rows[0]['c']) >= min_rows
 
 

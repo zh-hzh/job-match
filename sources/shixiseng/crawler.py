@@ -102,11 +102,12 @@ def crawl(keyword, city, limit, batch_id=None, job_type=None, max_pages=3):
 
         ids = [i for i in parse_search_links(html) if i not in seen]
         page_ids = ids[:limit]
-        log_request(
+        list_log_id = log_request(
             batch_id=batch_id, platform='shixiseng', data_type='list',
             keyword=keyword, city_param=city, job_type_param=job_type, page_no=page, url=url,
             file_path=rel, content_hash=md5, http_status=http_status,
             status='success' if ids else 'empty',
+            candidate_count=len(ids), fetched_count=len(page_ids),
         )
         stats['list_pages'] += 1
         print('  · 第 %d 页：%d 条候选，计划抓 %d 条'
@@ -124,6 +125,7 @@ def crawl(keyword, city, limit, batch_id=None, job_type=None, max_pages=3):
                 log_request(
                     batch_id=batch_id, platform='shixiseng', data_type='detail',
                     keyword=keyword, city_param=city, job_type_param=job_type, page_no=page, url=detail_url,
+                    parent_log_id=list_log_id, fetched_count=1,
                     http_status=detail_status, status='failed',
                     error_msg=detail_error,
                 )
@@ -136,6 +138,7 @@ def crawl(keyword, city, limit, batch_id=None, job_type=None, max_pages=3):
                 log_request(
                     batch_id=batch_id, platform='shixiseng', data_type='detail',
                     keyword=keyword, city_param=city, job_type_param=job_type, page_no=page, url=detail_url,
+                    parent_log_id=list_log_id, fetched_count=1,
                     file_path=rel, content_hash=md5, http_status=detail_status,
                     status='empty',
                     error_msg='岗位已失效',
@@ -144,7 +147,8 @@ def crawl(keyword, city, limit, batch_id=None, job_type=None, max_pages=3):
 
             log_request(
                 batch_id=batch_id, platform='shixiseng', data_type='detail',
-                keyword=keyword, city_param=city, job_type_param=job_type, url=detail_url,
+                keyword=keyword, city_param=city, job_type_param=job_type, page_no=page, url=detail_url,
+                parent_log_id=list_log_id, fetched_count=1,
                 file_path=rel, content_hash=md5, http_status=detail_status,
                 status='success',
             )

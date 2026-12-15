@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS ods_crawl_log (
   city_param      VARCHAR(64)     NULL COMMENT '采集城市参数，如 全国/上海，不是岗位实际城市',
   job_type_param  VARCHAR(16)     NULL COMMENT '采集岗位类型：实习/全职',
   page_no         INT             NULL COMMENT '页码',
+  parent_log_id   BIGINT UNSIGNED NULL COMMENT '父请求：detail 由哪条 list 请求发现（历史行 NULL）',
+  candidate_count INT             NULL COMMENT 'list=本页返回候选数；detail=NULL（历史行 NULL）',
+  fetched_count   INT             NULL COMMENT 'list=本页实际发起详情数；detail=发起即 1（历史行 NULL）',
   url             VARCHAR(1024)   NULL COMMENT '请求地址',
   file_path       VARCHAR(512)    NULL COMMENT '原文文件相对路径',
   content_hash    CHAR(32)        NULL COMMENT '原文MD5',
@@ -33,14 +36,15 @@ CREATE TABLE IF NOT EXISTS ods_crawl_log (
   PRIMARY KEY (id),
   KEY idx_batch_platform (batch_id, platform),
   KEY idx_fetched_at (fetched_at),
-  KEY idx_status (status)
+  KEY idx_status (status),
+  KEY idx_parent_log (parent_log_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='抓取请求台账';
 
 -- ------------------------------------------------------------
 -- 2. BOSS 岗位贴源表（拆成列表 / 详情两张）
 --    依据《数据字典》§9：列表一行 = 一次出现，详情一行 = 一个岗位。
 --    字段保持 BOSS 接口原名，系统列 sys_ 前缀；派生字段不进 ODS。
---    旧表 ods_boss_job 已由 006 迁移拆分，不再写入，仅留档。
+--    旧表已由 006 拆分为 list/detail，009 改名为 ods_boss_job_legacy 归档，不再写入。
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS ods_boss_job_list (
   -- 系统列（采集过程生成）
@@ -121,7 +125,7 @@ CREATE TABLE IF NOT EXISTS ods_boss_job_detail (
   sys_crawl_date      DATE            NOT NULL COMMENT '采集日期',
   sys_raw_file        VARCHAR(255)    NULL COMMENT '原始报文路径（血缘）',
   sys_content_hash    CHAR(32)        NULL COMMENT '报文 MD5',
-  sys_fetched_at      DATETIME        NULL COMMENT '首次抓取时间',
+  sys_fetched_at      DATETIME        NULL COMMENT '最近一次抓取时间',
   sys_crawl_log_id    BIGINT UNSIGNED NULL COMMENT '最近一次抓取该详情的 detail 请求，关联 ods_crawl_log.id',
   -- 接口原始字段：jobInfo
   encryptId           VARCHAR(64)     NOT NULL COMMENT '岗位唯一标识（= 列表表 encryptJobId）',
@@ -199,18 +203,18 @@ CREATE TABLE IF NOT EXISTS ods_boss_job_detail (
 CREATE TABLE IF NOT EXISTS ods_shixiseng_job (
   id                  BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
   sys_crawl_log_id    BIGINT UNSIGNED NOT NULL COMMENT '关联 ods_crawl_log.id（产生这条观测的详情请求）',
-  batch_id            VARCHAR(32)     NOT NULL COMMENT '批次号',
-  platform            VARCHAR(16)     NOT NULL DEFAULT 'shixiseng' COMMENT '平台，固定 shixiseng',
+  sys_batch_id        VARCHAR(32)     NOT NULL COMMENT '批次号',
+  sys_platform        VARCHAR(16)     NOT NULL DEFAULT 'shixiseng' COMMENT '平台，固定 shixiseng',
   job_key             VARCHAR(128)    NOT NULL COMMENT '从岗位链接提取的岗位键',
   url                 VARCHAR(1024)   NULL COMMENT '岗位链接',
-  raw_file            VARCHAR(512)    NULL COMMENT '原文文件路径',
-  content_hash        CHAR(32)        NULL COMMENT '行内容MD5',
-  parser_version      VARCHAR(16)     NULL COMMENT '解析器版本',
+  sys_raw_file        VARCHAR(512)    NULL COMMENT '原文文件路径',
+  sys_content_hash    CHAR(32)        NULL COMMENT '行内容MD5',
+  sys_parser_version  VARCHAR(16)     NULL COMMENT '解析器版本',
   sys_keyword         VARCHAR(64)     NULL COMMENT '采集时使用的关键词（历史数据可能为 NULL）',
   sys_city_param      VARCHAR(32)     NULL COMMENT '采集时传入的城市参数（历史数据可能为 NULL）',
   sys_page_no         INT             NULL COMMENT '搜索结果第几页（历史数据为 NULL）',
-  crawl_date          DATE            NOT NULL COMMENT '抓取日期',
-  created_at          DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '入库时间',
+  sys_crawl_date      DATE            NOT NULL COMMENT '抓取日期',
+  sys_created_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '入库时间',
   -- 岗位基本信息
   title               VARCHAR(255)    NULL COMMENT '职位名称',
   city_name           VARCHAR(64)     NULL COMMENT '城市',
@@ -230,10 +234,10 @@ CREATE TABLE IF NOT EXISTS ods_shixiseng_job (
   refresh_time        DATETIME        NULL COMMENT '刷新时间，如 2026-08-17 14:39:34',
   deadline            DATE            NULL COMMENT '截止日期，如 2027-08-18',
   PRIMARY KEY (id),
-  KEY idx_crawl_log (crawl_log_id),
-  KEY idx_platform_job (platform, job_key),
-  UNIQUE KEY uk_crawl_job (crawl_log_id, job_key),
-  KEY idx_crawl_date (crawl_date)
+  KEY idx_crawl_log (sys_crawl_log_id),
+  KEY idx_platform_job (sys_platform, job_key),
+  UNIQUE KEY uk_crawl_job (sys_crawl_log_id, job_key),
+  KEY idx_crawl_date (sys_crawl_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='实习僧岗位贴源表';
 
 -- ------------------------------------------------------------
@@ -259,7 +263,7 @@ LEFT JOIN (
     UNION ALL
     SELECT sys_batch_id, 'boss' FROM ods_boss_job_detail
     UNION ALL
-    SELECT batch_id, platform FROM ods_shixiseng_job
+    SELECT sys_batch_id, sys_platform FROM ods_shixiseng_job
   ) x
   GROUP BY batch_id, platform
 ) j ON j.batch_id = l.batch_id AND j.platform = l.platform

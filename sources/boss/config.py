@@ -30,8 +30,13 @@ co.set_local_port(9222)
 
 # 列表/详情都在等真实接口响应（listen.wait），固定 sleep 只是防封保险。
 # 原来 1.5 / 3.0 秒是无条件等待，页面对了也要等满，占了大半耗时。
-SLEEP_PAGE = 0.5
-SLEEP_DETAIL = 0.8
+#
+# 2026-12-15 全量采集时撞了 403（code=32，IP + 账号双维度，页面给出约 2 小时解封）：
+# 27 分钟约 700 次请求，其中失败前 15 分钟 583 次（列表 477 + 详情 106），峰值 47 次/分钟。
+# 结论：持续速率控制在 20 次/分钟以内，超出的量靠 run_daily 分批 + 批次间冷却消化；
+# 提速只能减少请求数（少翻社招页），不能把 SLEEP 调到 0.5 以下硬跑。
+SLEEP_PAGE = float(os.getenv('BOSS_SLEEP_PAGE', '2.0'))
+SLEEP_DETAIL = float(os.getenv('BOSS_SLEEP_DETAIL', '1.5'))
 # 大量请求后 BOSS 会踢登录态；等太久通常也等不到扫码，快速失败更利于暴露问题
 LOGIN_TIMEOUT = 60
 

@@ -12,9 +12,9 @@ PARSER_VERSION = 'v2'
 
 INSERT_SQL = """
     INSERT INTO ods_shixiseng_job
-      (sys_crawl_log_id, batch_id, platform, job_key, url, raw_file,
-       content_hash, parser_version, sys_keyword, sys_city_param,
-       sys_page_no, crawl_date,
+      (sys_crawl_log_id, sys_batch_id, sys_platform, job_key, url, sys_raw_file,
+       sys_content_hash, sys_parser_version, sys_keyword, sys_city_param,
+       sys_page_no, sys_crawl_date,
        title, city_name, address, company, company_scale_raw, salary_raw,
        days_per_week_raw, intern_duration_raw, degree_raw, tags_raw,
        jd_text, company_info, refresh_time, deadline)
@@ -22,9 +22,9 @@ INSERT_SQL = """
             %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s, %s)
     ON DUPLICATE KEY UPDATE
-      raw_file = VALUES(raw_file),
-      content_hash = VALUES(content_hash),
-      parser_version = VALUES(parser_version),
+      sys_raw_file = VALUES(sys_raw_file),
+      sys_content_hash = VALUES(sys_content_hash),
+      sys_parser_version = VALUES(sys_parser_version),
       sys_keyword = VALUES(sys_keyword),
       sys_city_param = VALUES(sys_city_param),
       sys_page_no = VALUES(sys_page_no),

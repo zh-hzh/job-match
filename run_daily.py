@@ -177,7 +177,7 @@ def crawl(keywords, cities, boss_limit, sx_limit, max_pages, distro, dry_run=Fal
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(run_platform, ('boss', 'shixiseng')))
-    return failures
+    return failures, total - state['done']
 
 
 def main(argv=None):
@@ -230,8 +230,8 @@ def main(argv=None):
 
     failures = []
     if not args.skip_crawl:
-        failures = crawl(keywords, cities, args.boss_limit, args.sx_limit,
-                         args.max_pages, args.wsl_distro, dry_run=args.dry_run)
+        failures, skipped = crawl(keywords, cities, args.boss_limit, args.sx_limit,
+                                  args.max_pages, args.wsl_distro, dry_run=args.dry_run)
         print('\n采集完成：失败 %d 个组合' % len(failures), flush=True)
         for item in failures:
             print('  失败: %s / %s / %s (exit=%s)' % item, flush=True)

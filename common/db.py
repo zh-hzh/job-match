@@ -31,24 +31,24 @@ def _start_wsl_mysql():
         return False
 
 
+def _connect():
+    return pymysql.connect(
+        cursorclass=pymysql.cursors.DictCursor,
+        autocommit=False,
+        **MYSQL,
+    )
+
+
 def connect():
     try:
-        return pymysql.connect(
-            cursorclass=pymysql.cursors.DictCursor,
-            autocommit=False,
-            **MYSQL,
-        )
+        return _connect()
     except pymysql.err.OperationalError as exc:
-        # 2003 = 连不上，通常是 WSL 睡了；其它错误照常抛出
-        if exc.args[0] != 2003 or not _start_wsl_mysql():
+        # 2003 = 连不上，1053 = 服务器正在关闭（WSL 空闲退出），都尝试拉起
+        if exc.args[0] not in (2003, 1053) or not _start_wsl_mysql():
             raise
         print('[db] MySQL 未响应，已尝试启动 WSL 中的 MySQL，等待 5 秒重连')
         time.sleep(5)
-        return pymysql.connect(
-            cursorclass=pymysql.cursors.DictCursor,
-            autocommit=False,
-            **MYSQL,
-        )
+        return _connect()
 
 
 def execute(sql, params=None):
