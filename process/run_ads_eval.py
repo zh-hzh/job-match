@@ -20,7 +20,7 @@ import uuid
 import webbrowser
 from datetime import date, datetime
 
-from common.config import ROOT
+from common.config import ACTIVE_JOB_SQL, ROOT
 from common.db import connect, query
 from common.skills import extract_skills
 from config import ads_rules as R
@@ -533,7 +533,7 @@ def main(argv=None):
     rows = query(
         "SELECT j.*, c.tier AS city_tier FROM dwd_job j "
         "LEFT JOIN dim_city c ON c.city_name = j.city_name "
-        "WHERE j.job_type = '实习' AND j.is_active = 1 "
+        "WHERE j.job_type = '实习' AND " + ACTIVE_JOB_SQL.format(alias='j') + ' '
         "ORDER BY j.platform, j.job_key"
     )
     evaluated = [evaluate(row, today) for row in rows]

@@ -1,6 +1,6 @@
 -- 项目：Boss和实习僧招聘（job-match）
--- 阶段：ODS（贴源层）
--- 说明：只建 ODS（BOSS 已拆为列表/详情两张贴源表）；DWD/ADS 等 ODS 跑通后再单独设计。
+-- 阶段：ODS / DIM / DWD / ADS 全量结构
+-- 说明：ODS 贴源两层（BOSS 拆列表/详情），DIM 城市分层，DWD 当前态+日快照，ADS 评估结果。
 -- 兼容：MySQL 5.7+，utf8mb4，InnoDB。
 
 -- 按需先建库：
@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS ods_crawl_log (
 
 -- ------------------------------------------------------------
 -- 2. BOSS 岗位贴源表（拆成列表 / 详情两张）
---    依据《数据字典》§9：列表一行 = 一次出现，详情一行 = 一个岗位。
+--    依据《数据字典》§9：列表一行 = 一次出现，详情一行 = 一个岗位一天（014 起）。
 --    字段保持 BOSS 接口原名，系统列 sys_ 前缀；派生字段不进 ODS。
 --    旧表已由 006 拆分为 list/detail，009 改名为 ods_boss_job_legacy 归档，不再写入。
 -- ------------------------------------------------------------
@@ -191,10 +191,10 @@ CREATE TABLE IF NOT EXISTS ods_boss_job_detail (
   large               VARCHAR(512)    NULL COMMENT 'HR 大头像',
   tagIconUrl          VARCHAR(512)    NULL COMMENT '标签图标',
   avatarStickerUrl    VARCHAR(512)    NULL COMMENT '头像贴纸',
-  PRIMARY KEY (encryptId),
+  PRIMARY KEY (encryptId, sys_crawl_date),
   KEY idx_trigger (sys_trigger_list_id),
   KEY idx_crawl_date (sys_crawl_date)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='BOSS岗位详情贴源表（一行=一个岗位）';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='BOSS岗位详情贴源表（一行=一个岗位一天）';
 
 -- ------------------------------------------------------------
 -- 3. 实习僧岗位贴源表
@@ -306,8 +306,10 @@ ON DUPLICATE KEY UPDATE province = VALUES(province), tier = VALUES(tier);
 
 -- ------------------------------------------------------------
 -- 6. DWD：岗位当前态
---    粒度：一个 (platform, job_key) 一行。
---    平台特有字段可空：BOSS 有 HR/规模，实习僧有天数/时长/截止日期。
+--    粒度：一个 (platform, job_key) 一行，取该岗位最近一次观测的画像。
+--    原文列（平台给什么写什么）+ 派生列（只由原文算）+ 跨天列。
+--    不存 is_active：在架/失效是业务结论，由下游用 platform_offline +
+--    last_seen_date + 阈值（common/config.py: INACTIVE_DAYS）判定。
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS dwd_job (
   id                  BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY COMMENT '技术主键',
@@ -317,8 +319,19 @@ CREATE TABLE IF NOT EXISTS dwd_job (
   title               VARCHAR(255) NULL COMMENT '岗位标题',
   company             VARCHAR(255) NULL COMMENT '公司名',
   city_name           VARCHAR(64)  NULL COMMENT '城市',
+  area                VARCHAR(64)  NULL COMMENT '区/县（仅 BOSS 列表）',
+  business_area       VARCHAR(64)  NULL COMMENT '商圈（仅 BOSS 列表）',
+  address             VARCHAR(512) NULL COMMENT '详细地址（仅 BOSS 详情）',
   job_type            VARCHAR(16)  NULL COMMENT '实习/全职/兼职',
   salary_raw          VARCHAR(64)  NULL COMMENT '薪资原文',
+  experience_raw      VARCHAR(64)  NULL COMMENT '经验原文',
+  degree_raw          VARCHAR(32)  NULL COMMENT '学历原文',
+  job_type_raw        VARCHAR(16)  NULL COMMENT '平台岗位类型原值',
+  days_per_week_raw   VARCHAR(32)  NULL COMMENT '每周天数原文',
+  intern_duration_raw VARCHAR(32)  NULL COMMENT '实习时长原文',
+  company_stage       VARCHAR(32)  NULL COMMENT '融资阶段原文',
+  company_scale_raw   VARCHAR(32)  NULL COMMENT '公司规模原文',
+  industry            VARCHAR(128) NULL COMMENT '行业原文',
   salary_type         VARCHAR(16)  NULL COMMENT '月/日/时/面议',
   salary_min          INT          NULL COMMENT '原单位下限',
   salary_max          INT          NULL COMMENT '原单位上限',
@@ -329,20 +342,27 @@ CREATE TABLE IF NOT EXISTS dwd_job (
   intern_duration_months TINYINT   NULL COMMENT '实习时长（月）',
   degree_level        TINYINT      NULL COMMENT '0不限 1大专 2本科 3硕士 4博士',
   skills_raw          TEXT         NULL COMMENT '技能标签原文',
+  tags_raw            TEXT         NULL COMMENT '福利/吸引点标签原文',
+  company_info        TEXT         NULL COMMENT '公司介绍原文',
   jd_text             MEDIUMTEXT   NULL COMMENT 'JD全文',
+  jd_hash             CHAR(32)     NULL COMMENT 'JD 正文 MD5',
+  jd_len              INT          NULL COMMENT 'JD 正文字符数',
   hr_name             VARCHAR(64)  NULL COMMENT 'HR姓名原文（仅 BOSS；实习僧为 NULL）',
   hr_gender           VARCHAR(8)   NULL COMMENT 'female/male/unknown（仅 BOSS；实习僧为 NULL）',
   hr_name_base        VARCHAR(32)  NULL COMMENT '去掉女士/先生后的姓名（仅 BOSS；实习僧为 NULL）',
   hr_title            VARCHAR(64)  NULL COMMENT 'HR职位（仅 BOSS；实习僧为 NULL）',
+  hr_online           TINYINT      NULL COMMENT 'HR 是否在线：1是 0否 NULL未知',
   hr_active           VARCHAR(32)  NULL COMMENT 'HR活跃度（仅 BOSS；实习僧为 NULL）',
+  proxy_raw           TINYINT      NULL COMMENT '是否代招原值：1是 0否',
+  platform_offline    TINYINT      NULL COMMENT '平台标记失效：1是 0否 NULL未知',
   company_size_level  TINYINT      NULL COMMENT '0未知 1小 2中 3大',
-  is_proxy_hire       VARCHAR(8)   NULL COMMENT '是否代招',
+  is_proxy_hire       VARCHAR(8)   NULL COMMENT '是否代招：是/否',
   deadline            DATE         NULL COMMENT '实习截止日期',
-  first_seen_date     DATE         NULL COMMENT '首次发现',
-  last_seen_date      DATE         NULL COMMENT '最近发现',
-  is_active           TINYINT      NOT NULL DEFAULT 1 COMMENT '1在架 0失效/7天未见',
-  address             VARCHAR(512) NULL COMMENT '详细地址',
-  last_crawl_log_id   BIGINT UNSIGNED NULL COMMENT '最新一次观测的 crawl_log.id',
+  first_seen_date     DATE         NULL COMMENT '首次出现（最早快照日）',
+  last_seen_date      DATE         NULL COMMENT '最近出现（最新快照日）',
+  last_snapshot_date  DATE         NULL COMMENT '最近一次观测所在快照日',
+  last_log_id         BIGINT UNSIGNED NULL COMMENT '最新一次观测的 crawl_log.id',
+  dwd_version         VARCHAR(8)   NULL COMMENT 'DWD 写入规则版本',
   updated_at          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   UNIQUE KEY uk_platform_job (platform, job_key),
   KEY idx_city (city_name),
@@ -350,24 +370,41 @@ CREATE TABLE IF NOT EXISTS dwd_job (
   KEY idx_degree (degree_level),
   KEY idx_company_size (company_size_level),
   KEY idx_salary_monthly (salary_monthly_min),
-  KEY idx_active (is_active),
-  KEY idx_deadline (deadline)
+  KEY idx_deadline (deadline),
+  KEY idx_last_seen (platform, last_seen_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='DWD岗位当前态';
 
 -- ------------------------------------------------------------
 -- 7. DWD：岗位每日快照
---    粒度：一个 (snapshot_date, platform, job_key) 一行。
---    每天从 dwd_job 的活跃岗位复制分析字段（含 JD/HR 姓名与职位，不含技能/地址）。
+--    粒度：一个 (snapshot_date, platform, job_key) 一行，记录当天观测到的画像。
+--    直接由 ODS 当天观测合并而来（列表+详情），不从 dwd_job 反向复制：
+--    这样历史天的 JD/地址/HR 都留得住，is_active 之类结论也不回流事实层。
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS dwd_job_snapshot (
-  id                      BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY COMMENT '技术主键',
   snapshot_date           DATE         NOT NULL COMMENT '快照日期',
   platform                VARCHAR(16)  NOT NULL COMMENT '来源平台 boss/shixiseng',
   job_key                 VARCHAR(128) NOT NULL COMMENT '平台岗位ID',
+  source_list             TINYINT      NOT NULL DEFAULT 0 COMMENT '当天是否有列表观测：1是 0否',
+  source_detail           TINYINT      NOT NULL DEFAULT 0 COMMENT '当天是否有详情观测：1是 0否',
+  obs_count               INT          NOT NULL DEFAULT 0 COMMENT '当天该岗位的 ODS 观测行数',
+  last_log_id             BIGINT UNSIGNED NULL COMMENT '当天最后一条观测的 crawl_log.id',
+  url                     VARCHAR(1024) NULL COMMENT '岗位链接',
   title                   VARCHAR(255) NULL COMMENT '岗位标题',
   company                 VARCHAR(255) NULL COMMENT '公司名',
   city_name               VARCHAR(64)  NULL COMMENT '城市',
+  area                    VARCHAR(64)  NULL COMMENT '区/县（仅 BOSS 列表）',
+  business_area           VARCHAR(64)  NULL COMMENT '商圈（仅 BOSS 列表）',
+  address                 VARCHAR(512) NULL COMMENT '详细地址（仅 BOSS 详情）',
   job_type                VARCHAR(16)  NULL COMMENT '实习/全职/兼职',
+  salary_raw              VARCHAR(64)  NULL COMMENT '薪资原文',
+  experience_raw          VARCHAR(64)  NULL COMMENT '经验原文',
+  degree_raw              VARCHAR(32)  NULL COMMENT '学历原文',
+  job_type_raw            VARCHAR(16)  NULL COMMENT '平台岗位类型原值',
+  days_per_week_raw       VARCHAR(32)  NULL COMMENT '每周天数原文',
+  intern_duration_raw     VARCHAR(32)  NULL COMMENT '实习时长原文',
+  company_stage           VARCHAR(32)  NULL COMMENT '融资阶段原文',
+  company_scale_raw       VARCHAR(32)  NULL COMMENT '公司规模原文',
+  industry                VARCHAR(128) NULL COMMENT '行业原文',
   salary_type             VARCHAR(16)  NULL COMMENT '月/日/时/面议',
   salary_min              INT          NULL COMMENT '原单位下限',
   salary_max              INT          NULL COMMENT '原单位上限',
@@ -377,14 +414,26 @@ CREATE TABLE IF NOT EXISTS dwd_job_snapshot (
   days_per_week           TINYINT      NULL COMMENT '实习每周天数',
   intern_duration_months  TINYINT      NULL COMMENT '实习时长（月）',
   degree_level            TINYINT      NULL COMMENT '0不限 1大专 2本科 3硕士 4博士',
+  skills_raw              TEXT         NULL COMMENT '技能标签原文',
+  tags_raw                TEXT         NULL COMMENT '福利/吸引点标签原文',
+  company_info            TEXT         NULL COMMENT '公司介绍原文',
   jd_text                 MEDIUMTEXT   NULL COMMENT 'JD全文',
+  jd_hash                 CHAR(32)     NULL COMMENT 'JD 正文 MD5，判断 JD 是否变化',
+  jd_len                  INT          NULL COMMENT 'JD 正文字符数',
   hr_name                 VARCHAR(64)  NULL COMMENT 'HR姓名原文（仅 BOSS；实习僧为 NULL）',
   hr_title                VARCHAR(64)  NULL COMMENT 'HR职位（仅 BOSS；实习僧为 NULL）',
+  hr_online               TINYINT      NULL COMMENT 'HR 是否在线：1是 0否 NULL未知',
+  hr_active               VARCHAR(32)  NULL COMMENT 'HR 活跃度原文（仅 BOSS）',
+  proxy_raw               TINYINT      NULL COMMENT '是否代招原值：1是 0否',
+  platform_offline        TINYINT      NULL COMMENT '平台标记失效：1是 0否 NULL未知',
   company_size_level      TINYINT      NULL COMMENT '0未知 1小 2中 3大',
-  is_active               TINYINT      NULL COMMENT '1在架 0失效/7天未见',
-  is_new                  TINYINT      NULL COMMENT '1=first_seen_date为当天',
-  UNIQUE KEY uk_snapshot (snapshot_date, platform, job_key),
-  KEY idx_snapshot_date (snapshot_date)
+  hr_gender               VARCHAR(8)   NULL COMMENT 'female/male/unknown',
+  hr_name_base            VARCHAR(32)  NULL COMMENT '去掉女士/先生后的姓名',
+  is_proxy_hire           VARCHAR(8)   NULL COMMENT '是否代招：是/否',
+  deadline                DATE         NULL COMMENT '实习截止日期',
+  dwd_version             VARCHAR(8)   NULL COMMENT 'DWD 写入规则版本',
+  PRIMARY KEY (snapshot_date, platform, job_key),
+  KEY idx_platform_job (platform, job_key, snapshot_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='DWD岗位每日快照';
 
 -- ------------------------------------------------------------

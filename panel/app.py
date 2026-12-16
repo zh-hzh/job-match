@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from common.browser_session import (
     BOSS_PORT, BOSS_PROFILE, SHIXISENG_PORT, SHIXISENG_PROFILE, open_url,
 )
+from common.config import ACTIVE_JOB_SQL
 from common.db import connect, execute, query
 from config.greeting import build_greeting
 
@@ -286,7 +287,9 @@ def jobs(filter: str = 'todo', run_id: str | None = None):
         )
         SELECT l.*, a.id AS application_id, a.status AS application_status,
                a.greeting_text, a.applied_at, a.error_msg,
-               j.is_active, DATEDIFF(CURDATE(), j.last_seen_date) AS stale_days,
+               CASE WHEN j.platform IS NULL THEN NULL
+                    WHEN %s THEN 1 ELSE 0 END AS is_active,
+               DATEDIFF(CURDATE(), j.last_seen_date) AS stale_days,
                j.last_seen_date
         FROM latest l
         LEFT JOIN ads_application a
@@ -295,7 +298,7 @@ def jobs(filter: str = 'todo', run_id: str | None = None):
           ON j.platform = l.platform AND j.job_key = l.job_key
         WHERE %s
         ORDER BY l.pass_flag DESC, l.needs_manual ASC, l.score DESC, l.created_at DESC
-    """ % ' AND '.join(where))
+    """ % (ACTIVE_JOB_SQL.format(alias='j'), ' AND '.join(where)))
     return {'run': _serialize(run), 'items': [_serialize(r) for r in rows]}
 
 

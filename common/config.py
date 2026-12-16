@@ -26,6 +26,14 @@ def _load_env(path):
 
 _load_env(os.path.join(ROOT, ".env"))
 
+# 「在架」口径：平台没有标记失效，且最近 N 天内仍被观测到。
+# 这是业务结论，DWD 只存客观字段（platform_offline / last_seen_date），
+# 阈值只在这里改，ADS 筛选、实时评估、面板统一引用。
+INACTIVE_DAYS = int(os.getenv('JOB_MATCH_INACTIVE_DAYS', '7'))
+ACTIVE_JOB_SQL = ("COALESCE({alias}.platform_offline, 0) = 0 "
+                  "AND {alias}.last_seen_date >= "
+                  "DATE_SUB(CURDATE(), INTERVAL %d DAY)" % INACTIVE_DAYS)
+
 MYSQL = {
     "host": os.getenv("JOB_MATCH_DB_HOST", "127.0.0.1"),
     "port": int(os.getenv("JOB_MATCH_DB_PORT", "3306")),

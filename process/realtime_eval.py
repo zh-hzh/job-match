@@ -11,9 +11,10 @@ import threading
 import time
 from datetime import date
 
+from common.config import ACTIVE_JOB_SQL
 from common.db import connect, execute, query
 from process.run_ads_eval import COLUMNS, evaluate
-from process.run_dwd import merge_platform, ods_source, upsert_job
+from process.run_dwd import refresh_platform
 
 EVAL_UPSERT = """
     INSERT INTO ads_job_eval (%s)
@@ -50,21 +51,11 @@ def _new_rows(watermark):
 
 
 def _refresh_dwd(platform, job_keys):
-    """只重算受影响的岗位；合并时仍读取这些岗位的全部历史 ODS 行。"""
+    """只重算受影响的岗位：重写这些岗位的快照行，再从快照重建当前态。"""
     if not job_keys:
         return 0
-    keys = tuple(job_keys)
-    marks = ','.join(['%s'] * len(keys))
-    rows = query(f"""
-        SELECT j.* FROM ({ods_source(platform)}) j
-        WHERE j.job_key IN ({marks})
-        ORDER BY j.job_key, j.crawl_date, j.id
-    """, keys)
-    count = 0
-    for row in merge_platform(rows, platform):
-        upsert_job(row)
-        count += 1
-    return count
+    refresh_platform(platform, job_keys=job_keys, quiet=True)
+    return len(job_keys)
 
 
 def _eval_jobs(platform, job_keys, run_id, today):
@@ -76,7 +67,7 @@ def _eval_jobs(platform, job_keys, run_id, today):
         SELECT j.*, c.tier AS city_tier
         FROM dwd_job j
         LEFT JOIN dim_city c ON c.city_name = j.city_name
-        WHERE j.platform = %s AND j.job_type = '实习' AND j.is_active = 1
+        WHERE j.platform = %s AND j.job_type = '实习' AND """ + ACTIVE_JOB_SQL.format(alias='j') + f"""
           AND j.job_key IN ({marks})
     """, (platform,) + keys)
     evaluated = [evaluate(row, today) for row in rows]
