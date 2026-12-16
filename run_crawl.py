@@ -2,6 +2,7 @@
 """采集入口：支持 BOSS / 实习僧，可只采集或直接解析进 ODS。"""
 
 import argparse
+import json
 import sys
 
 from common.raw_store import new_batch_id
@@ -26,7 +27,7 @@ def main(argv=None):
     parser.add_argument('--limit', type=int, default=20,
                         help='BOSS 为该组合的详情上限（0=不限）；实习僧为每页条数')
     parser.add_argument('--max-pages', type=int, default=3,
-                        help='实习僧最多翻多少页，每页最多 --limit 条')
+                        help='最多翻多少页（BOSS 为硬上限，0=只受软停止约束；实习僧每页最多 --limit 条）')
     parser.add_argument('--batch-id', help='不填则自动生成')
     parser.add_argument('--no-detail', action='store_true',
                         help='BOSS 只抓列表，不抓详情')
@@ -34,6 +35,8 @@ def main(argv=None):
                         help='岗位类型，写入 ods_crawl_log.job_type_param；不传则 NULL')
     parser.add_argument('--parse', action='store_true',
                         help='抓完后立即解析进 ODS')
+    parser.add_argument('--stats-json',
+                        help='把本次采集统计写成 JSON，供 run_daily 累计请求量、判断风控')
     args = parser.parse_args(argv)
 
     batch_id = args.batch_id or new_batch_id()
@@ -46,6 +49,7 @@ def main(argv=None):
             batch_id=batch_id,
             with_detail=not args.no_detail,
             job_type=args.job_type,
+            max_pages=args.max_pages,
         )
         if args.parse:
             parse_boss_batch(batch_id)
@@ -63,6 +67,12 @@ def main(argv=None):
 
     print('\nbatch_id = %s' % batch_id)
     print('stats = %s' % stats)
+    if args.stats_json:
+        try:
+            with open(args.stats_json, 'w', encoding='utf-8') as f:
+                json.dump(stats, f, ensure_ascii=False)
+        except OSError as exc:
+            print('  ⚠ 统计文件写入失败：%s' % exc)
     return 0
 
 

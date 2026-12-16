@@ -11,7 +11,9 @@
   python run_daily.py --dry-run          # 只打印要执行的命令，不真正跑
 
 说明：
-- 采集矩阵和手动跑 run_crawl.py 完全一致，默认 9 个关键词 × 6 个城市/全国 × 两个平台。
+- 采集矩阵：12 个关键词 × 7 个城市（BOSS）、× 7 个城市 + 全国（实习僧），先按城市再按关键词。
+- 顺序即优先级：预算/风控中断时，排在前面的城市和关键词先保住。
+- BOSS 每天请求有硬预算（约 1200–1300 次会触发 403），到量就停，剩余组合记为未执行。
 - 数据库中 WSL MySQL 未启动时，脚本会尝试拉起并常驻 WSL，避免采集途中 MySQL 停掉。
 - 每条采集失败不会中断整体流程，最后统一汇总失败项。
 - `--realtime` 只做增量评估和面板刷新，不会自动投递。
@@ -20,11 +22,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import uuid
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -33,13 +38,26 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 PY = sys.executable
 
+# 顺序即优先级：数仓方向打头，预算被切断时先保住最对口的岗位。
 DEFAULT_KEYWORDS = (
-    '数据开发', '大数据开发', '数仓开发', '数据仓库', '数据工程',
-    '数据平台', '数据应用开发', '数据研发', 'ETL',
-    # 2026-12 补采：治理/湖仓/集成/中台四个方向此前从未进过采集矩阵
-    '数据治理', '湖仓', '数据集成', '数据中台',
+    '数据开发', '数仓开发', '数据仓库', '大数据开发',
+    '数据平台', '数据中台', 'ETL', '数据工程',
+    '数据研发', '数据应用开发', '数据治理', '数据集成',
 )
-DEFAULT_CITIES = ('上海', '杭州', '南京', '苏州', '徐州', '全国')
+
+# 城市按「去那里的意愿 + 供给量」排：上海是岗位大头，徐州是住家，杭州放最后。
+CITY_ORDER = ('上海', '徐州', '南京', '苏州', '无锡', '常州', '杭州')
+# BOSS 不跑全国：全国组三天全是接口无响应，等于白烧预算，周边城市已经覆盖。
+PLATFORM_CITIES = {
+    'boss': CITY_ORDER,
+    'shixiseng': CITY_ORDER + ('全国',),
+}
+# 单组翻页硬上限只有「防贪」作用（防上海单城吃光预算），
+# 真正决定深度的是爬虫里的软停止：连续 2 页新增实习岗不足 3 条就收手。
+CITY_MAX_PAGES = {'上海': 10, '徐州': 10, '南京': 8, '苏州': 8, '杭州': 8, '无锡': 5, '常州': 5}
+DEFAULT_CITY_MAX_PAGES = 8
+# BOSS 当天请求上限（列表+详情）。实测 1093 / 1243 次触发 403，留 200 次余量。
+BOSS_DAILY_BUDGET = 900
 
 
 def _split(value, default):
@@ -130,50 +148,94 @@ def ensure_mysql(distro, dry_run=False):
     return False
 
 
-def crawl(keywords, cities, boss_limit, sx_limit, max_pages, distro, dry_run=False):
-    """按 城市 × 关键词 × 平台 跑采集，返回失败列表。
+def _read_stats(path, dry_run=False):
+    """读 run_crawl 写出的统计文件；读不到就返回空 dict（不影响主流程）。"""
+    if dry_run:
+        return {}
+    try:
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def crawl(keywords, cities_override, boss_limit, sx_limit, sx_max_pages, distro,
+          dry_run=False):
+    """按 城市 × 关键词 × 平台 跑采集，返回 (失败列表, 未执行组合数)。
 
     BOSS 与实习僧分两个线程并行：前者吃浏览器，后者吃网络请求，互不争用。
-    数据量不变，只是总时长从「两者相加」变成「取两者较大值」。
+    平台内部串行：先按城市顺序，再按关键词顺序，保证中断时先保住优先级高的组合。
+
+    cities_override 为 None 时用各平台默认城市表（BOSS 无全国，实习僧含全国）。
     """
-    total = len(keywords) * len(cities) * 2
+    plan = {p: list(cities_override) if cities_override else list(PLATFORM_CITIES[p])
+            for p in ('boss', 'shixiseng')}
+    total = sum(len(cs) for cs in plan.values()) * len(keywords)
     state = {'done': 0}
     failures = []
     lock = threading.Lock()
 
-    def one(platform, city, keyword):
+    def one(platform, city, keyword, max_pages):
         with lock:
             state['done'] += 1
             seq = state['done']
         name = 'BOSS' if platform == 'boss' else '实习僧'
-        print('\n[%d/%d] %s / %s %s' % (seq, total, city, keyword, name), flush=True)
+        print('\n[%d/%d] %s / %s %s（页数上限 %d）'
+              % (seq, total, city, keyword, name, max_pages), flush=True)
         cmd = [PY, str(ROOT / 'run_crawl.py'), '--platform', platform,
-               '--keyword', keyword, '--city', city, '--job-type', '实习', '--parse']
+               '--keyword', keyword, '--city', city, '--job-type', '实习', '--parse',
+               '--max-pages', str(max_pages)]
         if platform == 'boss':
             cmd += ['--limit', str(boss_limit)]
         else:
-            cmd += ['--limit', str(sx_limit), '--max-pages', str(max_pages)]
+            cmd += ['--limit', str(sx_limit)]
+        stats_path = os.path.join(
+            tempfile.gettempdir(), 'jm_stats_%s.json' % uuid.uuid4().hex)
+        cmd += ['--stats-json', stats_path]
         rc = run(cmd, dry_run=dry_run)
         if rc != 0 and not dry_run and not db_ok():
             print('[db] 连接断开，重启 MySQL 后重试当前批次', flush=True)
             ensure_mysql(distro)
             rc = run(cmd)
+        stats = _read_stats(stats_path, dry_run)
         if rc != 0:
             with lock:
                 failures.append((platform, city, keyword, rc))
-        return rc == 0
+        return rc == 0, stats
 
     def run_platform(platform):
         name = 'BOSS' if platform == 'boss' else '实习僧'
-        failed_streak = 0
-        for city in cities:
+        used = 0              # 本平台今日累计请求数
+        blocked_streak = 0    # 连续「列表接口无响应」的组数，用来识别 403
+        failed_streak = 0     # 连续非 0 退出（登录/网络）
+        for city in plan[platform]:
+            if platform == 'boss':
+                cap = CITY_MAX_PAGES.get(city, DEFAULT_CITY_MAX_PAGES)
+            else:
+                cap = sx_max_pages
             for keyword in keywords:
-                ok = one(platform, city, keyword)
+                if platform == 'boss' and used >= BOSS_DAILY_BUDGET:
+                    print('\n[%s] 今日请求已用 %d 次，达到预算 %d，停止剩余组合'
+                          % (name, used, BOSS_DAILY_BUDGET), flush=True)
+                    return
+                ok, stats = one(platform, city, keyword, cap)
+                used += int(stats.get('requests') or 0)
+                blocked_streak = blocked_streak + 1 if stats.get('blocked') else 0
                 failed_streak = 0 if ok else failed_streak + 1
+                if platform == 'boss' and blocked_streak >= 3:
+                    print('\n[%s] 连续 3 组列表接口无响应（多半是 403 风控），'
+                          '停止剩余组合；今日已用 %d 次请求' % (name, used), flush=True)
+                    return
                 if failed_streak >= 2:
                     print('\n[%s] 连续失败 2 次，停止该平台剩余组合（请检查登录/网络）' % name,
                           flush=True)
                     return
+        print('\n[%s] 组合跑完，今日累计 %d 次请求' % (name, used), flush=True)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(run_platform, ('boss', 'shixiseng')))
@@ -182,8 +244,10 @@ def crawl(keywords, cities, boss_limit, sx_limit, max_pages, distro, dry_run=Fal
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='每日流水线：采集 → DWD → ADS')
-    parser.add_argument('--keywords', help='逗号分隔，默认内置 9 个')
-    parser.add_argument('--cities', help='逗号分隔，默认 上海,杭州,南京,苏州,徐州,全国')
+    parser.add_argument('--keywords', help='逗号分隔，默认内置 12 个（数仓方向优先）')
+    parser.add_argument('--cities',
+                        help='逗号分隔，覆盖两个平台的默认城市表；不传则 BOSS 跑 7 城、'
+                             '实习僧跑 7 城 + 全国')
     parser.add_argument('--boss-limit', type=int, default=0,
                         help='BOSS 每个组合的详情上限，0=不限（默认抓全部实习岗）')
     parser.add_argument('--sx-limit', type=int, default=20, help='实习僧每页条数')
@@ -203,7 +267,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     keywords = _split(args.keywords, DEFAULT_KEYWORDS)
-    cities = _split(args.cities, DEFAULT_CITIES)
+    cities = _split(args.cities, None) if args.cities else None
     started = time.time()
 
     if not args.no_wsl:
@@ -235,10 +299,9 @@ def main(argv=None):
         print('\n采集完成：失败 %d 个组合' % len(failures), flush=True)
         for item in failures:
             print('  失败: %s / %s / %s (exit=%s)' % item, flush=True)
-        skipped = total - state['done']
         if skipped > 0:
-            print('  ⚠ 有 %d 个组合未执行（连续失败触发提前停止），今日数据不完整' % skipped,
-                  flush=True)
+            print('  ⚠ 有 %d 个组合未执行（日预算用尽或触发风控提前停止），今日数据不完整'
+                  % skipped, flush=True)
 
     if realtime:
         total, passed = realtime.stop()

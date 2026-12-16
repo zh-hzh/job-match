@@ -13,7 +13,8 @@ from common.browser_session import focus_browser
 from common.db import query
 from common.raw_store import log_request, new_batch_id, save_raw
 from .config import (
-    LOGIN_TIMEOUT, SLEEP_DETAIL, SLEEP_PAGE, USER_DATA_DIR, co, resolve_city,
+    LOGIN_TIMEOUT, MIN_NEW_PER_PAGE, SLEEP_DETAIL, SLEEP_PAGE, SOFT_STOP_PAGES,
+    USER_DATA_DIR, co, resolve_city,
 )
 
 LIST_API = 'zpgeek/search/joblist.json'
@@ -107,7 +108,7 @@ def _body(response):
     return body if isinstance(body, dict) else None
 
 
-def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None):
+def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None, max_pages=0):
     city_code = resolve_city(city)
     if not city_code:
         raise ValueError('认不出的城市：%s（可传城市名或 BOSS city code）' % city)
@@ -125,6 +126,8 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None):
 
     jobs = []
     seen = set()
+    # 连续几页「新增实习岗」太少；到 SOFT_STOP_PAGES 说明这组已经翻到头了
+    thin_streak = 0
     page.listen.start(LIST_API)
     page.get(url)
     time.sleep(1)
@@ -147,6 +150,8 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None):
                 status='failed',
                 error_msg='列表接口无响应',
             )
+            # 接口无响应基本等于 403 风控；上游据此判断是否该停掉整个平台
+            stats['blocked'] = True
             break
 
         zp_data = body.get('zpData') or {}
@@ -193,6 +198,13 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None):
         if not job_list or not has_more:
             break
         if limit and len(jobs) >= limit:
+            break
+        if max_pages and page_no >= max_pages:
+            break
+        thin_streak = thin_streak + 1 if len(new_jobs) < MIN_NEW_PER_PAGE else 0
+        if thin_streak >= SOFT_STOP_PAGES:
+            print('  · 连续 %d 页新增实习岗不足 %d 条，停止翻页'
+                  % (SOFT_STOP_PAGES, MIN_NEW_PER_PAGE))
             break
         time.sleep(SLEEP_PAGE)
 
@@ -279,8 +291,10 @@ def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
         time.sleep(SLEEP_DETAIL)
 
 
-def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None):
+def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None, max_pages=0):
     """抓一个 关键词 × 城市。
+
+    max_pages 为该组翻页硬上限（0=只受软停止和 hasMore 约束）。
 
     Returns:
         (batch_id, stats)
@@ -292,6 +306,7 @@ def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None):
         'detail_failed': 0,
         'detail_skipped': 0,
         'jobs': 0,
+        'blocked': False,
     }
 
     print('  [browser] 连接/启动 BOSS 自动化浏览器（9222）...', flush=True)
@@ -314,12 +329,15 @@ def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None):
         except Exception as exc:
             print('  [browser] 资源拦截未生效：%s' % exc, flush=True)
 
-        jobs = _collect_list(page, keyword, city, limit, batch_id, stats, job_type)
+        jobs = _collect_list(page, keyword, city, limit, batch_id, stats, job_type,
+                             max_pages=max_pages)
         if with_detail:
             for job in jobs:
                 _crawl_detail(page, job, keyword, city, batch_id, stats, job_type)
     finally:
         print('浏览器保持打开，下次采集复用登录态', flush=True)
 
+    # 实际消耗的请求数：翻页 + 详情（跳过的详情没发请求，不算）
+    stats['requests'] = stats['list_pages'] + stats['detail_success'] + stats['detail_failed']
     print('\nBOSS 采集完成：%s' % stats)
     return batch_id, stats
