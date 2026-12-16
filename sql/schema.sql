@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS ods_crawl_log (
 -- 2. BOSS 岗位贴源表（拆成列表 / 详情两张）
 --    依据《数据字典》§9：列表一行 = 一次出现，详情一行 = 一个岗位一天（014 起）。
 --    字段保持 BOSS 接口原名，系统列 sys_ 前缀；派生字段不进 ODS。
---    旧表已由 006 拆分为 list/detail，009 改名为 ods_boss_job_legacy 归档，不再写入。
+--    旧表已由 006 拆分为 list/detail，009 改名为 ods_boss_job_legacy 归档，
+--    018 再统一改成 archive_ 前缀（archive_ods_boss_job），不再写入，也不在本文件建表。
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS ods_boss_job_list (
   -- 系统列（采集过程生成）
@@ -253,36 +254,7 @@ CREATE TABLE IF NOT EXISTS ods_shixiseng_job (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='实习僧岗位贴源表';
 
 -- ------------------------------------------------------------
--- 4. 运维视图：批次汇总
---    只读视图，给人看「这次请求了多少、成功多少、ODS 有多少行」。
---    派生统计不写回 ODS 表。
--- ------------------------------------------------------------
-CREATE OR REPLACE VIEW v_crawl_summary AS
-SELECT
-  l.batch_id,
-  l.platform,
-  SUM(l.data_type = 'list')   AS list_requests,
-  SUM(l.data_type = 'detail') AS detail_requests,
-  SUM(l.status = 'success')   AS success_requests,
-  SUM(l.status = 'failed')    AS failed_requests,
-  SUM(l.status = 'empty')     AS empty_requests,
-  COALESCE(j.ods_rows, 0)     AS ods_rows
-FROM ods_crawl_log l
-LEFT JOIN (
-  SELECT batch_id, platform, COUNT(*) AS ods_rows
-  FROM (
-    SELECT sys_batch_id AS batch_id, 'boss' AS platform FROM ods_boss_job_list
-    UNION ALL
-    SELECT sys_batch_id, 'boss' FROM ods_boss_job_detail
-    UNION ALL
-    SELECT sys_batch_id, sys_platform FROM ods_shixiseng_job
-  ) x
-  GROUP BY batch_id, platform
-) j ON j.batch_id = l.batch_id AND j.platform = l.platform
-GROUP BY l.batch_id, l.platform, j.ods_rows;
-
--- ------------------------------------------------------------
--- 5. DIM：城市维度
+-- 4. DIM：城市维度
 --    平台只给 city_name，不告诉「哪个城市优先」。
 --    优先级是业务规则，单独放一张维表，匹配时 join。
 -- ------------------------------------------------------------
@@ -305,7 +277,7 @@ INSERT INTO dim_city (city_name, province, tier) VALUES
 ON DUPLICATE KEY UPDATE province = VALUES(province), tier = VALUES(tier);
 
 -- ------------------------------------------------------------
--- 6. DWD：岗位当前态
+-- 5. DWD：岗位当前态
 --    粒度：一个 (platform, job_key) 一行，取该岗位最近一次观测的画像。
 --    原文列（平台给什么写什么）+ 派生列（只由原文算）+ 跨天列。
 --    不存 is_active：在架/失效是业务结论，由下游用 platform_offline +
@@ -375,7 +347,7 @@ CREATE TABLE IF NOT EXISTS dwd_job (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='DWD岗位当前态';
 
 -- ------------------------------------------------------------
--- 7. DWD：岗位每日快照
+-- 6. DWD：岗位每日快照
 --    粒度：一个 (snapshot_date, platform, job_key) 一行，记录当天观测到的画像。
 --    直接由 ODS 当天观测合并而来（列表+详情），不从 dwd_job 反向复制：
 --    这样历史天的 JD/地址/HR 都留得住，is_active 之类结论也不回流事实层。
@@ -437,7 +409,7 @@ CREATE TABLE IF NOT EXISTS dwd_job_snapshot (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='DWD岗位每日快照';
 
 -- ------------------------------------------------------------
--- 8. ADS：岗位筛选评估结果
+-- 7. ADS：岗位筛选评估结果
 --    粒度：一个 (run_id, platform, job_key) 一行。
 --    run_id 标识一次评估运行；同一天重跑也追加，不覆盖历史。
 --    保留通过和拒绝记录，便于复盘误杀和调整规则。
@@ -490,7 +462,7 @@ CREATE TABLE IF NOT EXISTS ads_job_eval (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='ADS岗位筛选评估结果';
 
 -- ------------------------------------------------------------
--- 9. ADS：投递记录
+-- 8. ADS：投递记录
 --    粒度：一个 (platform, job_key) 一行，防止重复投递。
 --    投递事实不可重建，不随筛选结果重跑而覆盖。
 -- ------------------------------------------------------------
