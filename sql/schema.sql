@@ -261,7 +261,7 @@ CREATE TABLE IF NOT EXISTS ods_shixiseng_job (
 CREATE TABLE IF NOT EXISTS dim_city (
   city_name VARCHAR(64) NOT NULL COMMENT '城市名，与 ODS.city_name 对齐',
   province  VARCHAR(32) NOT NULL COMMENT '省份',
-  tier      TINYINT     NOT NULL DEFAULT 9 COMMENT '城市成本分档：1徐州 2南京 3苏锡常 4杭州 5上海 6合肥济南青岛及江苏其余城市；9=不投/未覆盖（缺省按 9）',
+  tier      TINYINT     NOT NULL DEFAULT 9 COMMENT '城市成本分档：1徐州 2南京 3苏锡常 4杭州 5上海 6合肥济南青岛及江苏其余城市；9=明确排除（北京/天津/广州/成都/深圳）。本表是投递范围白名单：不在表里=默认不投，无需登记',
   PRIMARY KEY (city_name),
   KEY idx_tier (tier)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='城市维度：分档表示「去该城市的额外成本」，不表示当地岗位数量';
@@ -276,8 +276,16 @@ INSERT INTO dim_city (city_name, province, tier) VALUES
   ('北京','北京',9), ('天津','天津',9), ('广州','广东',9), ('深圳','广东',9), ('成都','四川',9)
 ON DUPLICATE KEY UPDATE province = VALUES(province), tier = VALUES(tier);
 
--- 线上出现的城市全部显式登记（019）：未登记的 147 城按 tier 9 补入，
--- 行为与 COALESCE(tier,9) 一致，只是把「隐式排除」改成「显式登记」。
+-- 这张表是**投递范围白名单**，只登记真正做过决策的城市（24 行）：
+-- 不在表里的城市默认不投（ADS 用 LEFT JOIN + COALESCE(tier, 9) 兜底）。
+-- 不要把线上出现过的城市都补进来：全填 9 信息量为 0，还会把「没决策过」
+-- 记成「决策为不投」；新城市再出现时按默认不投处理即可。
+-- （019 曾补登记 143 城，判定过度后由 021 回退。）
+
+-- ------------------------------------------------------------
+-- 4.1 DIM：日期维度
+--     快照只记当天真观测到的岗位，日环比会断点；周/月汇总要一个不漏日期的日历。
+--     按需 join，不在 DWD 里挂日期属性。
 
 -- ------------------------------------------------------------
 -- 4.1 DIM：日期维度
