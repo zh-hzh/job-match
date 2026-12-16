@@ -112,12 +112,24 @@ BOSS_ODS_UNION = """
 
 SHIXISENG_ODS_SOURCE = """
   SELECT o.*,
+         o.sys_id AS id,
+         o.iname AS title,
+         o.cname AS company,
+         o.city AS city_name,
+         o.salary_desc AS salary_raw,
+         o.degree AS degree_raw,
+         o.day AS days_per_week_raw,
+         o.month AS intern_duration_raw,
+         o.scale AS company_scale_raw,
+         o.attraction AS tags_raw,
+         o.info AS jd_text,
+         o.refresh AS refresh_time,
+         o.endtime AS deadline,
          o.sys_crawl_log_id AS crawl_log_id,
-         o.sys_batch_id AS batch_id,
-         o.sys_platform AS platform,
+         l.batch_id AS batch_id,
+         'shixiseng' AS platform,
          o.sys_crawl_date AS crawl_date,
          o.sys_raw_file AS raw_file,
-         o.sys_content_hash AS content_hash,
          o.sys_parser_version AS parser_version,
          o.sys_created_at AS created_at,
          l.job_type_param
@@ -339,10 +351,16 @@ def _build_row(platform, merged, first_seen, last_seen, last_crawl_log_id):
     # JD 抽取放到 ADS，只对通过筛选的候选做，避免给不投的岗位生成派生字段。
     skills = merged.get('skills_raw')
 
+    # ODS 贴源保留平台原文 URL（实习僧的 h.url 带 utm 追踪参数），
+    # 统一成不带查询串的干净链接属于清洗，放在 DWD 做。
+    url = merged.get('url')
+    if url and '?' in url:
+        url = url.split('?', 1)[0]
+
     return {
         'platform': platform,
         'job_key': merged['job_key'],
-        'url': merged.get('url'),
+        'url': url,
         'title': merged.get('title'),
         'company': merged.get('company'),
         'city_name': merged.get('city_name'),

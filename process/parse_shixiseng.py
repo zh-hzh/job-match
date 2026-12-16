@@ -8,40 +8,51 @@ from common.config import RAW_DIR
 from common.db import execute, query
 from sources.shixiseng.parser import parse_detail
 
-PARSER_VERSION = 'v2'
+PARSER_VERSION = 'v4'
 
 INSERT_SQL = """
     INSERT INTO ods_shixiseng_job
-      (sys_crawl_log_id, sys_batch_id, sys_platform, job_key, url, sys_raw_file,
-       sys_content_hash, sys_parser_version, sys_keyword, sys_city_param,
-       sys_page_no, sys_crawl_date,
-       title, city_name, address, company, company_scale_raw, salary_raw,
-       days_per_week_raw, intern_duration_raw, degree_raw, tags_raw,
-       jd_text, company_info, refresh_time, deadline)
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-            %s, %s, %s, %s, %s, %s)
+      (sys_crawl_log_id, sys_parser_version, sys_keyword, sys_city_param,
+       sys_page_no, sys_crawl_date, sys_raw_file,
+       job_key, url, iname, cname, city, address, cuuid, company_city,
+       lat, lng, salary_desc, minsal, maxsal, chance, degree, day, month,
+       scale, stock_status, company_status, industry, delivered_num,
+       attraction, info, company_info, refresh, endtime)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+            %s, %s, %s, %s)
     ON DUPLICATE KEY UPDATE
       sys_raw_file = VALUES(sys_raw_file),
-      sys_content_hash = VALUES(sys_content_hash),
       sys_parser_version = VALUES(sys_parser_version),
       sys_keyword = VALUES(sys_keyword),
       sys_city_param = VALUES(sys_city_param),
       sys_page_no = VALUES(sys_page_no),
-      title = VALUES(title),
-      city_name = VALUES(city_name),
+      url = VALUES(url),
+      iname = VALUES(iname),
+      cname = VALUES(cname),
+      city = VALUES(city),
       address = VALUES(address),
-      company = VALUES(company),
-      company_scale_raw = VALUES(company_scale_raw),
-      salary_raw = VALUES(salary_raw),
-      days_per_week_raw = VALUES(days_per_week_raw),
-      intern_duration_raw = VALUES(intern_duration_raw),
-      degree_raw = VALUES(degree_raw),
-      tags_raw = VALUES(tags_raw),
-      jd_text = VALUES(jd_text),
+      cuuid = VALUES(cuuid),
+      company_city = VALUES(company_city),
+      lat = VALUES(lat),
+      lng = VALUES(lng),
+      salary_desc = VALUES(salary_desc),
+      minsal = VALUES(minsal),
+      maxsal = VALUES(maxsal),
+      chance = VALUES(chance),
+      degree = VALUES(degree),
+      day = VALUES(day),
+      month = VALUES(month),
+      scale = VALUES(scale),
+      stock_status = VALUES(stock_status),
+      company_status = VALUES(company_status),
+      industry = VALUES(industry),
+      delivered_num = VALUES(delivered_num),
+      attraction = VALUES(attraction),
+      info = VALUES(info),
       company_info = VALUES(company_info),
-      refresh_time = VALUES(refresh_time),
-      deadline = VALUES(deadline)
+      refresh = VALUES(refresh),
+      endtime = VALUES(endtime)
 """
 
 
@@ -81,15 +92,16 @@ def parse_batch(batch_id):
         crawl_date = (log['fetched_at'].date()
                       if log.get('fetched_at') else date.today())
         execute(INSERT_SQL, (
-            log['id'], log['batch_id'], 'shixiseng', row['job_key'],
-            row['url'], log['file_path'],
-            log['content_hash'], PARSER_VERSION,
-            log['keyword'], log['city_param'], log['page_no'], crawl_date,
-            row['title'], row['city_name'], row['address'],
-            row['company'], row['company_scale_raw'], row['salary_raw'],
-            row['days_per_week_raw'], row['intern_duration_raw'],
-            row['degree_raw'], row['tags_raw'], row['jd_text'],
-            row['company_info'], row['refresh_time'], row['deadline'],
+            log['id'], PARSER_VERSION, log['keyword'], log['city_param'],
+            log['page_no'], crawl_date, log['file_path'],
+            row['job_key'], row['url'], row['iname'], row['cname'],
+            row['city'], row['address'], row['cuuid'], row['company_city'],
+            row['lat'], row['lng'], row['salary_desc'], row['minsal'],
+            row['maxsal'], row['chance'], row['degree'], row['day'],
+            row['month'], row['scale'], row['stock_status'],
+            row['company_status'], row['industry'], row['delivered_num'],
+            row['attraction'], row['info'], row['company_info'],
+            row['refresh'], row['endtime'],
         ))
         written += 1
 

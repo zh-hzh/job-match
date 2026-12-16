@@ -9,6 +9,9 @@ from common.config import RAW_DIR
 from common.db import execute, executemany, query
 from sources.boss.parser import parse_detail_item, parse_list_item
 
+# 解析规则版本：字段映射或清洗规则变化时递增，便于定位需要重放的行
+PARSER_VERSION = 'v1'
+
 LIST_FIELDS = (
     'encryptJobId', 'jobName', 'brandName', 'salaryDesc', 'jobExperience',
     'jobDegree', 'jobLabels', 'jobType', 'cityName', 'city', 'areaDistrict',
@@ -24,7 +27,7 @@ LIST_FIELDS = (
 LIST_SYS_FIELDS = (
     'sys_batch_id', 'sys_crawl_date', 'sys_keyword', 'sys_city_param',
     'sys_page_no', 'sys_job_type_param', 'sys_raw_file', 'sys_content_hash',
-    'sys_fetched_at', 'sys_crawl_log_id',
+    'sys_parser_version', 'sys_fetched_at', 'sys_crawl_log_id',
 )
 DETAIL_FIELDS = (
     'encryptId', 'jobName', 'positionName', 'position', 'locationName',
@@ -44,7 +47,7 @@ DETAIL_FIELDS = (
 )
 DETAIL_SYS_FIELDS = (
     'sys_trigger_list_id', 'sys_batch_id', 'sys_crawl_date', 'sys_raw_file',
-    'sys_content_hash', 'sys_fetched_at', 'sys_crawl_log_id',
+    'sys_content_hash', 'sys_parser_version', 'sys_fetched_at', 'sys_crawl_log_id',
 )
 
 
@@ -84,7 +87,7 @@ def _list_values(row, log, crawl_date):
     values.extend([
         log['batch_id'], crawl_date, log['keyword'], log['city_param'],
         log['page_no'], log['job_type_param'], log['file_path'],
-        log['content_hash'], log['fetched_at'], log['id'],
+        log['content_hash'], PARSER_VERSION, log['fetched_at'], log['id'],
     ])
     return tuple(values)
 
@@ -93,7 +96,7 @@ def _detail_values(row, log, crawl_date):
     values = [row.get(c) for c in DETAIL_FIELDS]
     values.extend([
         None, log['batch_id'], crawl_date, log['file_path'],
-        log['content_hash'], log['fetched_at'], log['id'],
+        log['content_hash'], PARSER_VERSION, log['fetched_at'], log['id'],
     ])
     return tuple(values)
 

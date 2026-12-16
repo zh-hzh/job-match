@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS ods_boss_job_list (
   sys_job_type_param  VARCHAR(16)     NULL COMMENT '采集时传入的岗位类型参数',
   sys_raw_file        VARCHAR(255)    NULL COMMENT '原始报文路径（血缘）',
   sys_content_hash    CHAR(32)        NULL COMMENT '报文 MD5',
+  sys_parser_version  VARCHAR(16)     NULL COMMENT '解析器版本，重放时区分新旧结果',
   sys_fetched_at      DATETIME        NULL COMMENT '抓取时间',
   sys_crawl_log_id    BIGINT UNSIGNED NULL COMMENT '产生这条列表行的 list 请求，关联 ods_crawl_log.id',
   -- 接口原始字段（保持 BOSS 原名，值原样）
@@ -125,6 +126,7 @@ CREATE TABLE IF NOT EXISTS ods_boss_job_detail (
   sys_crawl_date      DATE            NOT NULL COMMENT '采集日期',
   sys_raw_file        VARCHAR(255)    NULL COMMENT '原始报文路径（血缘）',
   sys_content_hash    CHAR(32)        NULL COMMENT '报文 MD5',
+  sys_parser_version  VARCHAR(16)     NULL COMMENT '解析器版本，重放时区分新旧结果',
   sys_fetched_at      DATETIME        NULL COMMENT '最近一次抓取时间',
   sys_crawl_log_id    BIGINT UNSIGNED NULL COMMENT '最近一次抓取该详情的 detail 请求，关联 ods_crawl_log.id',
   -- 接口原始字段：jobInfo
@@ -196,47 +198,57 @@ CREATE TABLE IF NOT EXISTS ods_boss_job_detail (
 
 -- ------------------------------------------------------------
 -- 3. 实习僧岗位贴源表
---    只存实习僧真实提供的字段；没有 HR、领域等列。
---    公司规模原文存 company_scale_raw，来自 Nuxt SSR 的 scale 字段。
---    「经验」拆成每周天数和实习时长两列原样存，合并在 DWD。
+--    业务列名与页面 Nuxt 数据里的键名一致（h.xxx），不做改名，便于和原文逐字段对照。
+--    平台给什么存什么；只有 Nuxt 里没有对应键的 company_info 来自 DOM。
+--    「经验」拆成 day（每周天数）和 month（实习月数）两列原样存，合并在 DWD。
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS ods_shixiseng_job (
-  id                  BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
-  sys_crawl_log_id    BIGINT UNSIGNED NOT NULL COMMENT '关联 ods_crawl_log.id（产生这条观测的详情请求）',
-  sys_batch_id        VARCHAR(32)     NOT NULL COMMENT '批次号',
-  sys_platform        VARCHAR(16)     NOT NULL DEFAULT 'shixiseng' COMMENT '平台，固定 shixiseng',
-  job_key             VARCHAR(128)    NOT NULL COMMENT '从岗位链接提取的岗位键',
-  url                 VARCHAR(1024)   NULL COMMENT '岗位链接',
-  sys_raw_file        VARCHAR(512)    NULL COMMENT '原文文件路径',
-  sys_content_hash    CHAR(32)        NULL COMMENT '行内容MD5',
-  sys_parser_version  VARCHAR(16)     NULL COMMENT '解析器版本',
-  sys_keyword         VARCHAR(64)     NULL COMMENT '采集时使用的关键词（历史数据可能为 NULL）',
-  sys_city_param      VARCHAR(32)     NULL COMMENT '采集时传入的城市参数（历史数据可能为 NULL）',
-  sys_page_no         INT             NULL COMMENT '搜索结果第几页（历史数据为 NULL）',
+  sys_id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '自增主键（管道生成）',
+  sys_crawl_log_id    BIGINT UNSIGNED NOT NULL COMMENT '关联 ods_crawl_log.id（产生本条观测的详情请求）',
+  sys_parser_version  VARCHAR(16)     NULL COMMENT '解析器版本，重放时区分新旧结果',
+  sys_keyword         VARCHAR(64)     NULL COMMENT '采集时使用的关键词',
+  sys_city_param      VARCHAR(32)     NULL COMMENT '采集时传入的城市参数',
+  sys_page_no         INT             NULL COMMENT '搜索结果第几页',
   sys_crawl_date      DATE            NOT NULL COMMENT '抓取日期',
+  sys_raw_file        VARCHAR(512)    NULL COMMENT '原文文件路径（HTML 全量落盘，可据此回放）',
   sys_created_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '入库时间',
-  -- 岗位基本信息
-  title               VARCHAR(255)    NULL COMMENT '职位名称',
-  city_name           VARCHAR(64)     NULL COMMENT '城市',
-  address             VARCHAR(512)    NULL COMMENT '详细地址（详情接口 .job_city 原文，不拆区县）',
-  company             VARCHAR(255)    NULL COMMENT '公司名',
-  company_scale_raw   VARCHAR(32)     NULL COMMENT '公司规模原文，如 2000人以上',
-  -- 薪资 / 实习要求 / 学历
-  salary_raw          VARCHAR(64)     NULL COMMENT '薪资原文，如 100-120/天',
-  days_per_week_raw   VARCHAR(32)     NULL COMMENT '每周天数原文，如 5天／周',
-  intern_duration_raw VARCHAR(32)     NULL COMMENT '实习时长原文，如 实习6个月',
-  degree_raw          VARCHAR(32)     NULL COMMENT '学历原文',
-  -- 标签与正文
-  tags_raw            TEXT            NULL COMMENT '标签原文，逗号分隔（技能/福利/方向混合，平台无类型标记）',
-  jd_text             MEDIUMTEXT      NULL COMMENT '岗位职责和要求全文',
-  company_info        TEXT            NULL COMMENT '公司介绍',
+  -- 业务列名与页面 Nuxt 数据里的键名一致（h.xxx）
+  job_key             VARCHAR(128)    NOT NULL COMMENT '岗位标识（从 h.url 提取的 inn_xxx）',
+  url                 VARCHAR(1024)   NULL COMMENT '岗位链接原文（h.url，带 utm 参数，非拼接）',
+  iname               VARCHAR(255)    NULL COMMENT '岗位名（h.iname）',
+  cname               VARCHAR(255)    NULL COMMENT '公司名（h.cname）',
+  city                VARCHAR(64)     NULL COMMENT '岗位所在城市（h.city）',
+  address             VARCHAR(512)    NULL COMMENT '详细地址（h.address，不含城市区县）',
+  cuuid               VARCHAR(32)     NULL COMMENT '公司唯一 ID（h.cuuid）',
+  company_city        VARCHAR(64)     NULL COMMENT '公司所在城市（h.company_city），可不同于岗位城市',
+  lat                 DECIMAL(10,6)   NULL COMMENT '岗位纬度（h.lat）',
+  lng                 DECIMAL(10,6)   NULL COMMENT '岗位经度（h.lng）',
+  -- 薪资
+  salary_desc         VARCHAR(64)     NULL COMMENT '薪资原文（h.salary_desc），如 200-250/天',
+  minsal              VARCHAR(16)     NULL COMMENT '薪资下限原文（h.minsal），如 200',
+  maxsal              VARCHAR(16)     NULL COMMENT '薪资上限原文（h.maxsal），如 250',
+  chance              VARCHAR(64)     NULL COMMENT '薪资补充说明（h.chance），如 面议',
+  -- 实习要求
+  degree              VARCHAR(32)     NULL COMMENT '学历要求（h.degree）',
+  day                 INT             NULL COMMENT '每周出勤天数（h.day，原文为数字）',
+  month               INT             NULL COMMENT '实习月数（h.month，原文为数字）',
+  -- 公司属性
+  scale               VARCHAR(32)     NULL COMMENT '公司规模原文（h.scale），如 150-500人',
+  stock_status        VARCHAR(32)     NULL COMMENT '融资阶段（h.stock_status），如 未融资',
+  company_status      VARCHAR(32)     NULL COMMENT '公司状态（h.company_status），如 normal',
+  industry            VARCHAR(128)    NULL COMMENT '公司行业原文（h.industry），如 广告/传媒/公关/展览',
+  delivered_num       INT             NULL COMMENT '投递人数（h.delivered_num）',
+  -- 正文与标签
+  attraction          TEXT            NULL COMMENT '福利/吸引力标签，JSON 数组原文（h.attraction），如 ["生日会","双休"]',
+  info                MEDIUMTEXT      NULL COMMENT '岗位职责与要求全文（页面正文转纯文本）',
+  company_info        TEXT            NULL COMMENT '公司介绍（页面 DOM .com_intro 提取，Nuxt 无对应键）',
   -- 时间
-  refresh_time        DATETIME        NULL COMMENT '刷新时间，如 2026-08-17 14:39:34',
-  deadline            DATE            NULL COMMENT '截止日期，如 2027-08-18',
-  PRIMARY KEY (id),
-  KEY idx_crawl_log (sys_crawl_log_id),
-  KEY idx_platform_job (sys_platform, job_key),
+  refresh             DATETIME        NULL COMMENT '刷新时间（h.refresh）',
+  endtime             DATE            NULL COMMENT '截止日期（h.endtime）',
+  PRIMARY KEY (sys_id),
   UNIQUE KEY uk_crawl_job (sys_crawl_log_id, job_key),
+  KEY idx_crawl_log (sys_crawl_log_id),
+  KEY idx_job (job_key),
   KEY idx_crawl_date (sys_crawl_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='实习僧岗位贴源表';
 
