@@ -261,7 +261,7 @@ CREATE TABLE IF NOT EXISTS ods_shixiseng_job (
 CREATE TABLE IF NOT EXISTS dim_city (
   city_name VARCHAR(64) NOT NULL COMMENT '城市名，与 ODS.city_name 对齐',
   province  VARCHAR(32) NOT NULL COMMENT '省份',
-  tier      TINYINT     NOT NULL DEFAULT 9 COMMENT '城市成本分档：1徐州 2南京 3苏锡常 4杭州 5上海 6合肥济南青岛及江苏其余 9排除',
+  tier      TINYINT     NOT NULL DEFAULT 9 COMMENT '城市成本分档：1徐州 2南京 3苏锡常 4杭州 5上海 6合肥济南青岛及江苏其余城市；9=不投/未覆盖（缺省按 9）',
   PRIMARY KEY (city_name),
   KEY idx_tier (tier)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='城市维度：分档表示「去该城市的额外成本」，不表示当地岗位数量';
@@ -275,6 +275,30 @@ INSERT INTO dim_city (city_name, province, tier) VALUES
   ('盐城','江苏',6), ('淮安','江苏',6), ('连云港','江苏',6), ('宿迁','江苏',6),
   ('北京','北京',9), ('天津','天津',9), ('广州','广东',9), ('深圳','广东',9), ('成都','四川',9)
 ON DUPLICATE KEY UPDATE province = VALUES(province), tier = VALUES(tier);
+
+-- 线上出现的城市全部显式登记（019）：未登记的 147 城按 tier 9 补入，
+-- 行为与 COALESCE(tier,9) 一致，只是把「隐式排除」改成「显式登记」。
+
+-- ------------------------------------------------------------
+-- 4.1 DIM：日期维度
+--     快照只记当天真观测到的岗位，日环比会断点；周/月汇总要一个不漏日期的日历。
+--     按需 join，不在 DWD 里挂日期属性。
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS dim_date (
+  date_key     DATE     NOT NULL COMMENT '日期',
+  year         SMALLINT NOT NULL COMMENT '年',
+  quarter      TINYINT  NOT NULL COMMENT '季度 1-4',
+  month        TINYINT  NOT NULL COMMENT '月 1-12',
+  day_of_month TINYINT  NOT NULL COMMENT '日 1-31',
+  week_no      TINYINT  NOT NULL COMMENT 'ISO 周 1-53（周一起算）',
+  iso_year     SMALLINT NOT NULL COMMENT 'ISO 周年（跨年周归到 ISO 年，按周分组用这个）',
+  day_of_week  TINYINT  NOT NULL COMMENT '1=周一 … 7=周日',
+  day_name     VARCHAR(8) NOT NULL COMMENT '周一 … 周日',
+  is_weekend   TINYINT  NOT NULL COMMENT '1=周末',
+  is_workday   TINYINT  NOT NULL COMMENT '1=工作日（暂按周一至周五，不含节假日与调休）',
+  PRIMARY KEY (date_key),
+  KEY idx_year_month (year, month)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='日期维度：供周/月汇总与观测断点分析';
 
 -- ------------------------------------------------------------
 -- 5. DWD：岗位当前态
