@@ -375,7 +375,6 @@ CREATE TABLE IF NOT EXISTS dwd_job (
   deadline            DATE         NULL COMMENT '实习截止日期',
   first_seen_date     DATE         NULL COMMENT '首次出现（最早快照日）',
   last_seen_date      DATE         NULL COMMENT '最近出现（最新快照日）',
-  last_snapshot_date  DATE         NULL COMMENT '最近一次观测所在快照日',
   last_log_id         BIGINT UNSIGNED NULL COMMENT '最新一次观测的 crawl_log.id',
   dwd_version         VARCHAR(8)   NULL COMMENT 'DWD 写入规则版本',
   updated_at          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',

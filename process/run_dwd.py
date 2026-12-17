@@ -56,7 +56,7 @@ SNAPSHOT_COLUMNS = (('snapshot_date', 'platform', 'job_key')
 JOB_COLUMNS = (('platform', 'job_key')
                + RAW_FIELDS + DERIVED_FIELDS + JD_FIELDS
                + ('last_log_id', 'dwd_version',
-                  'first_seen_date', 'last_seen_date', 'last_snapshot_date'))
+                  'first_seen_date', 'last_seen_date'))
 
 
 # ------------------------------------------------------------
@@ -486,7 +486,6 @@ def _current_row(platform, group):
     # 跨天列：一次出现只算一个观测日，所以首末日期就是快照首末日期
     row['first_seen_date'] = group[0]['snapshot_date']
     row['last_seen_date'] = group[-1]['snapshot_date']
-    row['last_snapshot_date'] = group[-1]['snapshot_date']
     return row
 
 
