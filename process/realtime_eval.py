@@ -64,7 +64,7 @@ def _eval_jobs(platform, job_keys, run_id, today):
     keys = tuple(job_keys)
     marks = ','.join(['%s'] * len(keys))
     rows = query(f"""
-        SELECT j.*, c.tier AS city_tier
+        SELECT j.*, c.tier AS city_tier, c.in_scope AS city_in_scope
         FROM dwd_job j
         LEFT JOIN dim_city c ON c.city_name = j.city_name
         WHERE j.platform = %s AND j.job_type = '实习' AND """ + ACTIVE_JOB_SQL.format(alias='j') + f"""

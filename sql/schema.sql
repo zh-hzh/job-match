@@ -261,26 +261,37 @@ CREATE TABLE IF NOT EXISTS ods_shixiseng_job (
 CREATE TABLE IF NOT EXISTS dim_city (
   city_name VARCHAR(64) NOT NULL COMMENT '城市名，与 ODS.city_name 对齐',
   province  VARCHAR(32) NOT NULL COMMENT '省份',
-  tier      TINYINT     NOT NULL DEFAULT 9 COMMENT '城市成本分档：1徐州 2南京 3苏锡常 4杭州 5上海 6合肥济南青岛及江苏其余城市；9=明确排除（北京/天津/广州/成都/深圳）。本表是投递范围白名单：不在表里=默认不投，无需登记',
+  tier      TINYINT     NOT NULL DEFAULT 0 COMMENT '居住成本档：1=可住家通勤(徐州) 2=合租≤900 3=合租900-1800 4=合租>1800 0=不去。只表示居住成本，不含岗位数量与城市好坏',
+  in_scope  TINYINT     NOT NULL DEFAULT 1 COMMENT '是否在投递范围：1=投 0=明确不去。不在本表登记的城市按不投处理',
+  rent_min  SMALLINT    NULL COMMENT '合租单间月租参考下限（元，2026-12 行情）',
+  rent_max  SMALLINT    NULL COMMENT '合租单间月租参考上限（元，2026-12 行情）',
   PRIMARY KEY (city_name),
-  KEY idx_tier (tier)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='城市维度：分档表示「去该城市的额外成本」，不表示当地岗位数量';
+  KEY idx_tier (tier),
+  KEY idx_scope (in_scope)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='城市维度：档位表示「去该城市的居住成本」，范围由 in_scope 表达，不表示当地岗位数量';
 
-INSERT INTO dim_city (city_name, province, tier) VALUES
-  ('徐州','江苏',1), ('南京','江苏',2),
-  ('苏州','江苏',3), ('无锡','江苏',3), ('常州','江苏',3),
-  ('杭州','浙江',4), ('上海','上海',5),
-  ('合肥','安徽',6), ('济南','山东',6), ('青岛','山东',6), ('全国','全国',6),
-  ('南通','江苏',6), ('扬州','江苏',6), ('镇江','江苏',6), ('泰州','江苏',6),
-  ('盐城','江苏',6), ('淮安','江苏',6), ('连云港','江苏',6), ('宿迁','江苏',6),
-  ('北京','北京',9), ('天津','天津',9), ('广州','广东',9), ('深圳','广东',9), ('成都','四川',9)
-ON DUPLICATE KEY UPDATE province = VALUES(province), tier = VALUES(tier);
+INSERT INTO dim_city (city_name, province, tier, in_scope, rent_min, rent_max) VALUES
+  ('徐州','江苏',1,1,0,0),
+  ('宿迁','江苏',2,1,300,600), ('淮安','江苏',2,1,200,600),
+  ('连云港','江苏',2,1,300,600), ('盐城','江苏',2,1,300,600),
+  ('扬州','江苏',2,1,400,800), ('泰州','江苏',2,1,400,800),
+  ('镇江','江苏',2,1,500,900), ('南通','江苏',2,1,500,900),
+  ('常州','江苏',2,1,500,900), ('济南','山东',2,1,550,900),
+  ('合肥','安徽',2,1,440,900),
+  ('南京','江苏',3,1,1200,1800), ('苏州','江苏',3,1,1500,1800),
+  ('无锡','江苏',3,1,850,1200), ('青岛','山东',3,1,900,1400),
+  ('上海','上海',4,1,2500,3500), ('杭州','浙江',4,1,1500,2500),
+  ('北京','北京',0,0,NULL,NULL), ('天津','天津',0,0,NULL,NULL),
+  ('广州','广东',0,0,NULL,NULL), ('深圳','广东',0,0,NULL,NULL), ('成都','四川',0,0,NULL,NULL)
+ON DUPLICATE KEY UPDATE province = VALUES(province), tier = VALUES(tier),
+  in_scope = VALUES(in_scope), rent_min = VALUES(rent_min), rent_max = VALUES(rent_max);
 
--- 这张表是**投递范围白名单**，只登记真正做过决策的城市（24 行）：
--- 不在表里的城市默认不投（ADS 用 LEFT JOIN + COALESCE(tier, 9) 兜底）。
--- 不要把线上出现过的城市都补进来：全填 9 信息量为 0，还会把「没决策过」
--- 记成「决策为不投」；新城市再出现时按默认不投处理即可。
--- （019 曾补登记 143 城，判定过度后由 021 回退。）
+-- 这张表是**投递范围白名单**：只登记做过决策的城市（23 行），不在表里的默认不投。
+-- 「能不能投」看 in_scope，不看 tier 是否等于某个值（022 之前用 tier 9 表示排除，已废弃）。
+-- 档位只表达居住成本，不表达岗位多少：宿迁近、房租低，所以是 2 档；它没岗位是
+-- 数据本身的事实，不需要靠低分压制。
+-- 不要把线上出现过的城市都补进来：019 曾补登记 143 城，判定过度后由 021 回退。
+-- 「全国」不是城市（是采集参数），不登记；出现该值的岗位走台账 T-011 城市归一。
 
 -- ------------------------------------------------------------
 -- 4.1 DIM：日期维度

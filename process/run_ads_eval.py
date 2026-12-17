@@ -152,8 +152,8 @@ def _company_score(row):
 
 
 def _city_score(tier):
-    """城市分只衡量「去那里的成本」；tier 9 为排除城市，返回 0。"""
-    return R.CITY_TIER_SCORES.get(tier or R.CITY_EXCLUDED_TIER, 0)
+    """城市分只衡量「去那里的居住成本」；不在范围的由 in_scope 拦截，这里给 0。"""
+    return R.CITY_TIER_SCORES.get(tier or 0, 0)
 
 
 def _salary_score(daily, floor):
@@ -343,7 +343,8 @@ def jd_offtarget(jd):
 def evaluate(row, today):
     """返回 ads_job_eval 的一行 dict（不含 id/batch_date）。"""
     # 不在 dim_city 的城市按「排除」处理，而不是按可投处理
-    city_tier = row.get('city_tier') or R.CITY_EXCLUDED_TIER
+    city_tier = row.get('city_tier') or 0
+    city_in_scope = row.get('city_in_scope')
     degree_level = row.get('degree_level')
     daily = salary_daily(row)
     daily_max = salary_daily(row, use_max=True)
@@ -391,10 +392,11 @@ def evaluate(row, today):
     if degree_level is not None:
         result['degree_ok'] = 1 if degree_level <= 2 else 0
 
-    # 1. 硬门槛
-    if city_tier not in R.CITY_TIER_SCORES:
+    # 1. 硬门槛：范围由 dim_city.in_scope 决定，档位只管成本打分
+    if not city_in_scope:
         result.update(reject_stage='hard',
-                      reject_reason='城市不在投递范围（tier %s）' % city_tier)
+                      reject_reason=('城市不在投递范围（tier %s）' % city_tier
+                                     if city_in_scope == 0 else '城市未登记（不在 dim_city）'))
         return result
     if degree_level in (3, 4):
         result.update(reject_stage='hard', reject_reason='学历要求硕士及以上')
@@ -531,7 +533,7 @@ def main(argv=None):
     run_id = datetime.now().strftime('%Y%m%d_%H%M%S') + '_' + uuid.uuid4().hex[:4]
 
     rows = query(
-        "SELECT j.*, c.tier AS city_tier FROM dwd_job j "
+        "SELECT j.*, c.tier AS city_tier, c.in_scope AS city_in_scope FROM dwd_job j "
         "LEFT JOIN dim_city c ON c.city_name = j.city_name "
         "WHERE j.job_type = '实习' AND " + ACTIVE_JOB_SQL.format(alias='j') + ' '
         "ORDER BY j.platform, j.job_key"
