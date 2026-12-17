@@ -442,7 +442,7 @@ CREATE TABLE IF NOT EXISTS dwd_job_snapshot (
   proxy_raw               TINYINT      NULL COMMENT '是否代招原值：1是 0否',
   platform_offline        TINYINT      NULL COMMENT '平台标记失效：1是 0否 NULL未知',
   company_size_level      TINYINT      NULL COMMENT '0未知 1小 2中 3大',
-  hr_gender               VARCHAR(8)   NULL COMMENT 'female/male/unknown',
+  hr_gender               VARCHAR(8)   NULL COMMENT 'female/male/unknown（解析 hr_name）',
   hr_name_base            VARCHAR(32)  NULL COMMENT '去掉女士/先生后的姓名',
   is_proxy_hire           VARCHAR(8)   NULL COMMENT '是否代招：是/否',
   deadline                DATE         NULL COMMENT '实习截止日期',
