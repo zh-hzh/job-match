@@ -110,6 +110,24 @@ def db_ok():
         return False
 
 
+def boss_used_today():
+    """今天 BOSS 已发出的请求数（列表 + 详情，含失败与试探）。
+
+    预算按「当天累计」算而不是「单轮」：12-16 事故就是单日 1293 次触发限制，
+    一天跑两轮各 1100 次，累计就翻倍了。失败请求也算——Boss 那边不区分是不是有数据。
+    """
+    try:
+        from common.db import query
+        rows = query("""
+            SELECT COUNT(*) AS n FROM ods_crawl_log
+            WHERE platform = 'boss' AND DATE(fetched_at) = CURDATE()
+        """)
+        return int(rows[0]['n'] or 0) if rows else 0
+    except Exception as exc:
+        print('[BOSS] 读取今日已用请求数失败（%s），按 0 计' % exc, flush=True)
+        return 0
+
+
 def keep_wsl(distro, dry_run=False):
     """起一个 sleep 进程占住 WSL，避免采集途中 Ubuntu 自动退出。"""
     if dry_run:
@@ -193,7 +211,7 @@ def boss_gate(now=None):
 
 
 def crawl(keywords, cities_override, boss_limit, sx_limit, sx_max_pages, distro,
-          dry_run=False):
+          dry_run=False, only=None):
     """按 城市 × 关键词 × 平台 跑采集，返回 (失败列表, 未执行组合数)。
 
     BOSS 与实习僧分两个线程并行：前者吃浏览器，后者吃网络请求，互不争用。
@@ -201,11 +219,14 @@ def crawl(keywords, cities_override, boss_limit, sx_limit, sx_max_pages, distro,
     第二天先补欠得最久的组合，避免尾部组合永远轮不到。
 
     cities_override 为 None 时用各平台默认城市表（BOSS 无全国，实习僧含全国）。
+    only 指定平台时只跑该平台（补采时用，避免另一个平台今天已跑过又重跑一遍）。
     """
     from common.block_state import mark_run, rotation_order
 
     plan = {p: list(cities_override) if cities_override else list(PLATFORM_CITIES[p])
             for p in ('boss', 'shixiseng')}
+    if only:
+        plan = {p: (cs if p == only else []) for p, cs in plan.items()}
     total = sum(len(cs) for cs in plan.values()) * len(keywords)
     state = {'done': 0}
     failures = []
@@ -241,11 +262,25 @@ def crawl(keywords, cities_override, boss_limit, sx_limit, sx_max_pages, distro,
 
     def run_platform(platform):
         name = 'BOSS' if platform == 'boss' else '实习僧'
+        if not plan[platform]:
+            return
+        # 平台当日累计请求数：BOSS 按「当天累计」判异常，预算必须跨多次运行累计，
+        # 否则一天跑两轮就会翻倍（12-16 就是单日 1293 次触发限制）。
         used = 0              # 本平台今日累计请求数
         blocked_streak = 0    # 连续「列表接口无响应」的组数，用来识别 403
         failed_streak = 0     # 连续非 0 退出（登录/网络）
         if platform == 'boss' and not boss_gate():
             return
+        if platform == 'boss' and not dry_run:
+            used = boss_used_today()
+            if used:
+                print('\n[BOSS] 今日已发出 %d 次请求（含此前失败的试探），'
+                      '本轮剩余额度 %d' % (used, max(0, BOSS_DAILY_BUDGET - used)),
+                      flush=True)
+            if used >= BOSS_DAILY_BUDGET:
+                print('[BOSS] 今日额度已用尽（%d/%d），本次跳过'
+                      % (used, BOSS_DAILY_BUDGET), flush=True)
+                return
         combos = [(c, k) for c in plan[platform] for k in keywords]
         combos = rotation_order(platform, combos)
         for city, keyword in combos:
@@ -295,6 +330,8 @@ def main(argv=None):
     parser.add_argument('--sx-limit', type=int, default=20, help='实习僧每页条数')
     parser.add_argument('--max-pages', type=int, default=3, help='实习僧最大页数')
     parser.add_argument('--skip-crawl', action='store_true', help='跳过采集')
+    parser.add_argument('--platform', choices=['boss', 'shixiseng'],
+                        help='只跑该平台（补采用；默认两个平台都跑）')
     parser.add_argument('--skip-dwd', action='store_true', help='跳过 DWD')
     parser.add_argument('--skip-ads', action='store_true', help='跳过 ADS')
     parser.add_argument('--realtime', action='store_true',
@@ -337,7 +374,8 @@ def main(argv=None):
     failures = []
     if not args.skip_crawl:
         failures, skipped = crawl(keywords, cities, args.boss_limit, args.sx_limit,
-                                  args.max_pages, args.wsl_distro, dry_run=args.dry_run)
+                                  args.max_pages, args.wsl_distro, dry_run=args.dry_run,
+                                  only=args.platform)
         print('\n采集完成：失败 %d 个组合' % len(failures), flush=True)
         for item in failures:
             print('  失败: %s / %s / %s (exit=%s)' % item, flush=True)
