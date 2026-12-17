@@ -10,6 +10,7 @@ from urllib.parse import quote
 from DrissionPage import WebPage
 
 from common.browser_session import focus_browser
+from common.block_state import parse_block_until, set_block_until
 from common.db import query
 from common.raw_store import log_request, new_batch_id, save_raw
 from .config import (
@@ -21,6 +22,24 @@ LIST_API = 'zpgeek/search/joblist.json'
 DETAIL_API = 'job/detail.json'
 # 翻页交给接口的 hasMore 决定；这个上限只是接口异常时防死循环。
 PAGE_GUARD = 200
+
+
+def _detect_blocked(page):
+    """判断当前页面是不是 BOSS 的「访问受限」页。
+
+    命中时解析页面给出的解封时间（「将于 2026-12-17 19:28 恢复正常」），
+    并写入本地状态，下次开跑前就能直接跳过，不必再用请求去试。
+    Returns:
+        (是否受限, 解封时间或 None)
+    """
+    try:
+        url = (page.url or '').lower()
+        html = page.html or ''
+    except Exception:
+        return False, None
+    if 'zp/403' not in url and '访问受限' not in html:
+        return False, None
+    return True, parse_block_until(html)
 
 
 def _safe_name(value):
@@ -144,14 +163,23 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None, ma
 
         body = _body(r)
         if not body:
+            # 先看页面：如果是「访问受限」页，把解封时间记到本地状态，
+            # 下次开跑前直接跳过，避免【在刑期里反复请求把解封时间越推越晚】。
+            blocked, until = _detect_blocked(page)
+            if blocked:
+                until = set_block_until(
+                    'boss', until,
+                    '采集时撞到访问受限页（%s/%s）' % (city, keyword))
             log_request(
                 batch_id=batch_id, platform='boss', data_type='list',
                 keyword=keyword, city_param=city, job_type_param=job_type, page_no=page_no, url=url,
                 status='failed',
-                error_msg='列表接口无响应',
+                error_msg=('访问受限，%s 恢复' % until.strftime('%m-%d %H:%M'))
+                if blocked and until else '列表接口无响应',
             )
             # 接口无响应基本等于 403 风控；上游据此判断是否该停掉整个平台
             stats['blocked'] = True
+            stats['blocked_until'] = until.strftime('%Y-%m-%d %H:%M') if until else None
             break
 
         zp_data = body.get('zpData') or {}
@@ -317,6 +345,15 @@ def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None, 
             # 退出码必须是失败，否则上游会把这一组当成成功，静默丢数据
             print('  ❌ 登录未完成，本组合不计为成功', flush=True)
             sys.exit(2)
+
+        # 登录检查本身已经打开了岗位页：顺手判一次是不是「访问受限」，
+        # 是的话立刻退出，别再发列表请求把解封时间往后推。
+        blocked, until = _detect_blocked(page)
+        if blocked:
+            until = set_block_until('boss', until, '开跑前已是访问受限页')
+            print('  ⛔ BOSS 账号受限，%s 才恢复，本组不发任何请求直接退出'
+                  % until.strftime('%m-%d %H:%M'), flush=True)
+            sys.exit(3)
 
         # 采集标签页屏蔽图片/字体/媒体：只加快列表懒加载，不改抓取内容。
         # 投递走另一个标签页，不受影响。

@@ -12,8 +12,11 @@
 
 说明：
 - 采集矩阵：12 个关键词 × 7 个城市（BOSS）、× 7 个城市 + 全国（实习僧），先按城市再按关键词。
-- 顺序即优先级：预算/风控中断时，排在前面的城市和关键词先保住。
-- BOSS 每天请求有硬预算（约 1200–1300 次会触发 403），到量就停，剩余组合记为未执行。
+- 组合按「最久没跑过」轮转：预算不够一轮跑完时，轮流补齐，不会永远只跑排头那几个。
+  排头顺序仍代表优先级，只在「同样久没跑」的组合之间生效。
+- BOSS 开跑前先查本地记录的限制期（data/state/crawl_state.json）：
+  未到期直接跳过、一个请求都不发；到期后才正常采，避免在刑期里反复请求把解封时间越推越晚。
+- BOSS 每天请求硬预算 1100 次（实测 1093 / 1243 / 1293 次触发限制，留约 150 余量）。
 - 数据库中 WSL MySQL 未启动时，脚本会尝试拉起并常驻 WSL，避免采集途中 MySQL 停掉。
 - 每条采集失败不会中断整体流程，最后统一汇总失败项。
 - `--realtime` 只做增量评估和面板刷新，不会自动投递。
@@ -56,8 +59,8 @@ PLATFORM_CITIES = {
 # 真正决定深度的是爬虫里的软停止：连续 2 页新增实习岗不足 3 条就收手。
 CITY_MAX_PAGES = {'上海': 10, '徐州': 10, '南京': 8, '苏州': 8, '杭州': 8, '无锡': 5, '常州': 5}
 DEFAULT_CITY_MAX_PAGES = 8
-# BOSS 当天请求上限（列表+详情）。实测 1093 / 1243 次触发 403，留 200 次余量。
-BOSS_DAILY_BUDGET = 900
+# BOSS 当天请求上限（列表+详情）。实测 1093 / 1243 / 1293 次触发 403，留约 150 次余量。
+BOSS_DAILY_BUDGET = 1100
 
 
 def _split(value, default):
@@ -164,15 +167,43 @@ def _read_stats(path, dry_run=False):
             pass
 
 
+def boss_gate(now=None):
+    """BOSS 前置门禁：本地记录的限制期没到期就返回 False（一个请求都不发）。
+
+    封禁页会给出「将于 X 恢复正常」，采集撞到时已写进本地状态；
+    这里只是读一下，不产生任何网络请求。
+    """
+    from common.block_state import clear_block, get_block_until
+
+    now = now or datetime.now()
+    until = get_block_until('boss')
+    if not until:
+        return True
+    if until > now:
+        left = until - now
+        print('\n[BOSS] 账号限制中：%s 才恢复（还剩 %d 小时 %d 分），'
+              '本次跳过 BOSS，不发任何请求'
+              % (until.strftime('%Y-%m-%d %H:%M'), left.seconds // 3600,
+                 (left.seconds % 3600) // 60), flush=True)
+        return False
+    clear_block('boss')
+    print('\n[BOSS] 上次记录的限制已于 %s 到期，恢复正常采集'
+          % until.strftime('%Y-%m-%d %H:%M'), flush=True)
+    return True
+
+
 def crawl(keywords, cities_override, boss_limit, sx_limit, sx_max_pages, distro,
           dry_run=False):
     """按 城市 × 关键词 × 平台 跑采集，返回 (失败列表, 未执行组合数)。
 
     BOSS 与实习僧分两个线程并行：前者吃浏览器，后者吃网络请求，互不争用。
-    平台内部串行：先按城市顺序，再按关键词顺序，保证中断时先保住优先级高的组合。
+    平台内部串行，组合顺序按「最久没跑过」轮转：预算不够跑完一轮时，
+    第二天先补欠得最久的组合，避免尾部组合永远轮不到。
 
     cities_override 为 None 时用各平台默认城市表（BOSS 无全国，实习僧含全国）。
     """
+    from common.block_state import mark_run, rotation_order
+
     plan = {p: list(cities_override) if cities_override else list(PLATFORM_CITIES[p])
             for p in ('boss', 'shixiseng')}
     total = sum(len(cs) for cs in plan.values()) * len(keywords)
@@ -213,28 +244,39 @@ def crawl(keywords, cities_override, boss_limit, sx_limit, sx_max_pages, distro,
         used = 0              # 本平台今日累计请求数
         blocked_streak = 0    # 连续「列表接口无响应」的组数，用来识别 403
         failed_streak = 0     # 连续非 0 退出（登录/网络）
-        for city in plan[platform]:
+        if platform == 'boss' and not boss_gate():
+            return
+        combos = [(c, k) for c in plan[platform] for k in keywords]
+        combos = rotation_order(platform, combos)
+        for city, keyword in combos:
             if platform == 'boss':
                 cap = CITY_MAX_PAGES.get(city, DEFAULT_CITY_MAX_PAGES)
             else:
                 cap = sx_max_pages
-            for keyword in keywords:
-                if platform == 'boss' and used >= BOSS_DAILY_BUDGET:
-                    print('\n[%s] 今日请求已用 %d 次，达到预算 %d，停止剩余组合'
-                          % (name, used, BOSS_DAILY_BUDGET), flush=True)
-                    return
-                ok, stats = one(platform, city, keyword, cap)
-                used += int(stats.get('requests') or 0)
-                blocked_streak = blocked_streak + 1 if stats.get('blocked') else 0
-                failed_streak = 0 if ok else failed_streak + 1
-                if platform == 'boss' and blocked_streak >= 3:
-                    print('\n[%s] 连续 3 组列表接口无响应（多半是 403 风控），'
-                          '停止剩余组合；今日已用 %d 次请求' % (name, used), flush=True)
-                    return
-                if failed_streak >= 2:
-                    print('\n[%s] 连续失败 2 次，停止该平台剩余组合（请检查登录/网络）' % name,
-                          flush=True)
-                    return
+            if platform == 'boss' and used >= BOSS_DAILY_BUDGET:
+                print('\n[%s] 今日请求已用 %d 次，达到预算 %d，停止剩余组合'
+                      '（下次从最久没跑过的组合先补）' % (name, used, BOSS_DAILY_BUDGET),
+                      flush=True)
+                return
+            ok, stats = one(platform, city, keyword, cap)
+            used += int(stats.get('requests') or 0)
+            blocked_streak = blocked_streak + 1 if stats.get('blocked') else 0
+            failed_streak = 0 if ok else failed_streak + 1
+            if ok:
+                mark_run(platform, city, keyword)
+            if stats.get('blocked_until'):
+                # 已经读到解封时间，没必要再撞两次去确认，直接停平台
+                print('\n[%s] 账号受限，%s 恢复；停止剩余组合，今日已用 %d 次请求'
+                      % (name, stats['blocked_until'], used), flush=True)
+                return
+            if platform == 'boss' and blocked_streak >= 3:
+                print('\n[%s] 连续 3 组列表接口无响应（多半是 403 风控），'
+                      '停止剩余组合；今日已用 %d 次请求' % (name, used), flush=True)
+                return
+            if failed_streak >= 2:
+                print('\n[%s] 连续失败 2 次，停止该平台剩余组合（请检查登录/网络）' % name,
+                      flush=True)
+                return
         print('\n[%s] 组合跑完，今日累计 %d 次请求' % (name, used), flush=True)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -300,8 +342,8 @@ def main(argv=None):
         for item in failures:
             print('  失败: %s / %s / %s (exit=%s)' % item, flush=True)
         if skipped > 0:
-            print('  ⚠ 有 %d 个组合未执行（日预算用尽或触发风控提前停止），今日数据不完整'
-                  % skipped, flush=True)
+            print('  ⚠ 有 %d 个组合未执行（封禁门禁跳过 / 日预算用尽 / 触发风控停止），'
+                  '下次会从最久没跑过的组合先补' % skipped, flush=True)
 
     if realtime:
         total, passed = realtime.stop()
