@@ -563,22 +563,7 @@ CREATE TABLE IF NOT EXISTS ads_crawl_stat (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='采集运行统计';
 
 -- ------------------------------------------------------------
--- 10. 指标口径字典
---     只登记定义，不存指标值；指标值由各层现算。
---     14 条指标记录见 migrations/004_dim_metric.sql。
+-- 10. 指标口径：不建表（2026-12-17 起）
+--     原 dim_metric 无任何代码读取，规则升版后未同步（停在 ads-v10），
+--     14 条定义已迁入文档《指标口径字典》§三。迁移 024 已 DROP。
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS dim_metric (
-  metric_name    VARCHAR(64)  NOT NULL COMMENT '指标英文名，全库唯一',
-  display_name   VARCHAR(64)  NOT NULL COMMENT '中文名',
-  definition     VARCHAR(512) NOT NULL COMMENT '一句话定义',
-  formula        VARCHAR(512) NOT NULL COMMENT '计算式',
-  grain          VARCHAR(32)  NOT NULL COMMENT '粒度：run / day / week / snapshot',
-  period_type    VARCHAR(16)  NOT NULL COMMENT 'asof 时点 / period 期间',
-  source_table   VARCHAR(64)  NOT NULL COMMENT '取数主表',
-  rule_version   VARCHAR(32)  NOT NULL COMMENT '口径所属版本',
-  effective_from DATE         NOT NULL COMMENT '生效日期',
-  note           VARCHAR(256) DEFAULT NULL COMMENT '边界说明、已知限制',
-  updated_at     TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  PRIMARY KEY (metric_name),
-  KEY idx_metric_grain (grain, period_type)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='指标口径字典';
