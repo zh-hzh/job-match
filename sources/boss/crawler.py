@@ -5,7 +5,6 @@ import json
 import re
 import sys
 import time
-from datetime import date
 from urllib.parse import quote
 
 from DrissionPage import WebPage
@@ -47,18 +46,13 @@ def _safe_name(value):
     return re.sub(r'[\\/:*?"<>|\s]+', '_', value or '').strip('_') or 'all'
 
 
-def _detail_done(job_key, on_date=None):
-    """同一天已经抓过详情的岗位不再重复请求（跨关键词/城市去重）。
-
-    on_date 与解析落库用的日期同源（都是本机当天），不用 MySQL 的 CURDATE()：
-    两者跨零点会不一致，出现「判重说没有、写进去是昨天」。
-    """
-    on_date = on_date or date.today()
+def _detail_done(job_key):
+    """同一天已经入库过详情的岗位不再重复请求（跨关键词/城市去重）。"""
     try:
         rows = query(
             'SELECT 1 AS x FROM ods_boss_job_detail '
-            'WHERE encryptId = %s AND sys_crawl_date = %s LIMIT 1',
-            (job_key, on_date),
+            'WHERE encryptId = %s AND sys_crawl_date = CURDATE() LIMIT 1',
+            (job_key,),
         )
         return bool(rows)
     except Exception:

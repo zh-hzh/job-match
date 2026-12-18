@@ -65,11 +65,10 @@ LIST_SQL = _insert_sql(
     'ods_boss_job_list', LIST_FIELDS, LIST_SYS_FIELDS,
     ('encryptJobId', 'sys_raw_file'),
 )
-# 详情表按「一次抓取一行」留存（主键 sys_id，唯一键 sys_crawl_log_id）：
-# 同一请求重放是幂等的，不同请求（哪怕同一天）各自留一行，不覆盖历史
+# 详情表按天留存（主键 encryptId + sys_crawl_date），同一天重抓覆盖当天行
 DETAIL_SQL = _insert_sql(
     'ods_boss_job_detail', DETAIL_FIELDS, DETAIL_SYS_FIELDS,
-    ('sys_crawl_log_id',),
+    ('encryptId', 'sys_crawl_date'),
 )
 
 # 详情行溯源：优先取同批次触发它的列表行，没有则退回该岗位最早的一条列表行
