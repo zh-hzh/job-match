@@ -127,7 +127,8 @@ def _body(response):
     return body if isinstance(body, dict) else None
 
 
-def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None, max_pages=0):
+def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None, max_pages=0,
+                  min_new=None, soft_stop=None):
     city_code = resolve_city(city)
     if not city_code:
         raise ValueError('认不出的城市：%s（可传城市名或 BOSS city code）' % city)
@@ -145,7 +146,10 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None, ma
 
     jobs = []
     seen = set()
-    # 连续几页「新增实习岗」太少；到 SOFT_STOP_PAGES 说明这组已经翻到头了
+    # 连续几页「新增实习岗」太少；到 soft_stop 说明这组已经翻到头了。
+    # 两个阈值可由上层按城市覆写（上海/徐州这类主供城市放宽，避免 3 页就收手）。
+    min_new = MIN_NEW_PER_PAGE if min_new is None else min_new
+    soft_stop = SOFT_STOP_PAGES if soft_stop is None else soft_stop
     thin_streak = 0
     page.listen.start(LIST_API)
     page.get(url)
@@ -229,10 +233,10 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None, ma
             break
         if max_pages and page_no >= max_pages:
             break
-        thin_streak = thin_streak + 1 if len(new_jobs) < MIN_NEW_PER_PAGE else 0
-        if thin_streak >= SOFT_STOP_PAGES:
+        thin_streak = thin_streak + 1 if len(new_jobs) < min_new else 0
+        if thin_streak >= soft_stop:
             print('  · 连续 %d 页新增实习岗不足 %d 条，停止翻页'
-                  % (SOFT_STOP_PAGES, MIN_NEW_PER_PAGE))
+                  % (soft_stop, min_new))
             break
         time.sleep(SLEEP_PAGE)
 
@@ -319,10 +323,12 @@ def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
         time.sleep(SLEEP_DETAIL)
 
 
-def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None, max_pages=0):
+def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None, max_pages=0,
+          min_new=None, soft_stop=None):
     """抓一个 关键词 × 城市。
 
     max_pages 为该组翻页硬上限（0=只受软停止和 hasMore 约束）。
+    min_new / soft_stop 覆写软停止阈值（None=用 config 默认：新增<3 连续 2 页收手）。
 
     Returns:
         (batch_id, stats)
@@ -367,7 +373,7 @@ def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None, 
             print('  [browser] 资源拦截未生效：%s' % exc, flush=True)
 
         jobs = _collect_list(page, keyword, city, limit, batch_id, stats, job_type,
-                             max_pages=max_pages)
+                             max_pages=max_pages, min_new=min_new, soft_stop=soft_stop)
         if with_detail:
             for job in jobs:
                 _crawl_detail(page, job, keyword, city, batch_id, stats, job_type)

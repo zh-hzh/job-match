@@ -28,6 +28,10 @@ def main(argv=None):
                         help='BOSS 为该组合的详情上限（0=不限）；实习僧为每页条数')
     parser.add_argument('--max-pages', type=int, default=3,
                         help='最多翻多少页（BOSS 为硬上限，0=只受软停止约束；实习僧每页最多 --limit 条）')
+    parser.add_argument('--min-new-per-page', type=int,
+                        help='BOSS 软停止：单页新增实习岗少于该值算「薄页」（默认用 config 的 3）')
+    parser.add_argument('--soft-stop-pages', type=int,
+                        help='BOSS 软停止：连续多少个薄页收手（默认用 config 的 2）')
     parser.add_argument('--batch-id', help='不填则自动生成')
     parser.add_argument('--no-detail', action='store_true',
                         help='BOSS 只抓列表，不抓详情')
@@ -50,6 +54,8 @@ def main(argv=None):
             with_detail=not args.no_detail,
             job_type=args.job_type,
             max_pages=args.max_pages,
+            min_new=args.min_new_per_page,
+            soft_stop=args.soft_stop_pages,
         )
         if args.parse:
             parse_boss_batch(batch_id)

@@ -59,6 +59,12 @@ PLATFORM_CITIES = {
 # 真正决定深度的是爬虫里的软停止：连续 2 页新增实习岗不足 3 条就收手。
 CITY_MAX_PAGES = {'上海': 10, '徐州': 10, '南京': 8, '苏州': 8, '杭州': 8, '无锡': 5, '常州': 5}
 DEFAULT_CITY_MAX_PAGES = 8
+# 主供城市放宽 BOSS 软停止：默认「新增<3 连续 2 页收手」在实习岗稀少的关键词上
+# 3 页就停（12-17 起日覆盖从 7726 掉到 1859）。上海/徐州各给 3 页宽限、阈值降到 1，
+# 其余城市保持默认，用预算兜住总量。
+BOSS_DEEP_CITIES = ('上海', '徐州')
+BOSS_DEEP_MIN_NEW = 1
+BOSS_DEEP_SOFT_STOP = 3
 # BOSS 当天请求上限（列表+详情）。实测 1093 / 1243 / 1293 次触发 403，留约 150 次余量。
 BOSS_DAILY_BUDGET = 1100
 
@@ -244,6 +250,9 @@ def crawl(keywords, cities_override, boss_limit, sx_limit, sx_max_pages, distro,
                '--max-pages', str(max_pages)]
         if platform == 'boss':
             cmd += ['--limit', str(boss_limit)]
+            if city in BOSS_DEEP_CITIES:
+                cmd += ['--min-new-per-page', str(BOSS_DEEP_MIN_NEW),
+                        '--soft-stop-pages', str(BOSS_DEEP_SOFT_STOP)]
         else:
             cmd += ['--limit', str(sx_limit)]
         stats_path = os.path.join(
