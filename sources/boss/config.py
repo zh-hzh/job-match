@@ -44,6 +44,10 @@ SLEEP_DETAIL = float(os.getenv('BOSS_SLEEP_DETAIL', '0.8'))
 # 这样上海供给多会自然翻到上限，徐州供给少翻几页自己停，不用给每个城市拍一个页数。
 MIN_NEW_PER_PAGE = 3
 SOFT_STOP_PAGES = 2
+# 详情队列的岗位类型：BOSS 原值 0 全职 / 4 实习 / 5 校招 / 6 兼职。
+# 列表全量入库，只有这里列出的类型才发详情请求；现在是 (4,)，
+# 要连带校招一起抓就改成 (4, 5)，不用改表结构（detail 表不按类型设约束）。
+BOSS_DETAIL_JOB_TYPES = (4,)
 # 大量请求后 BOSS 会踢登录态；等太久通常也等不到扫码，快速失败更利于暴露问题
 LOGIN_TIMEOUT = 60
 

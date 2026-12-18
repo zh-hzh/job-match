@@ -5,6 +5,7 @@ import json
 import re
 import sys
 import time
+from datetime import date
 from urllib.parse import quote
 
 from DrissionPage import WebPage
@@ -14,8 +15,8 @@ from common.block_state import parse_block_until, set_block_until
 from common.db import query
 from common.raw_store import log_request, new_batch_id, save_raw
 from .config import (
-    LOGIN_TIMEOUT, MIN_NEW_PER_PAGE, SLEEP_DETAIL, SLEEP_PAGE, SOFT_STOP_PAGES,
-    USER_DATA_DIR, co, resolve_city,
+    BOSS_DETAIL_JOB_TYPES, LOGIN_TIMEOUT, MIN_NEW_PER_PAGE, SLEEP_DETAIL, SLEEP_PAGE,
+    SOFT_STOP_PAGES, USER_DATA_DIR, co, resolve_city,
 )
 
 LIST_API = 'zpgeek/search/joblist.json'
@@ -46,13 +47,19 @@ def _safe_name(value):
     return re.sub(r'[\\/:*?"<>|\s]+', '_', value or '').strip('_') or 'all'
 
 
-def _detail_done(job_key):
-    """同一天已经入库过详情的岗位不再重复请求（跨关键词/城市去重）。"""
+def _detail_done(job_key, on_date=None):
+    """同一天已经抓过详情的岗位不再重复请求（跨关键词/城市去重）。
+
+    判重日期由调用方传入、默认本机当天，不用 MySQL 的 CURDATE()：
+    解析落库用的是请求时间（fetched_at）的日期，两者跨零点会错位，
+    出现「判重说没有、写进去算昨天」。
+    """
+    on_date = on_date or date.today()
     try:
         rows = query(
             'SELECT 1 AS x FROM ods_boss_job_detail '
-            'WHERE encryptId = %s AND sys_crawl_date = CURDATE() LIMIT 1',
-            (job_key,),
+            'WHERE encryptId = %s AND sys_crawl_date = %s LIMIT 1',
+            (job_key, on_date),
         )
         return bool(rows)
     except Exception:
@@ -139,9 +146,11 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None, ma
     # 实习岗会被挤到十几页之后，详情队列也凑不满。
     # 实测「数据开发/上海」：无参数第一页 15 条里只有 1 条 jobType=4；
     # 加参数后同一页 7 条实习，第一页即可凑满详情队列。
-    # 注意这不是严格过滤（仍会混入少量全职），详情队列仍用 _is_intern_job 兜底。
+    # 类型集合读 config.BOSS_DETAIL_JOB_TYPES（现在是 (4,)），不是写死，
+    # 以后要连带校招就配成 (4, 5)，URL 会拼成 &jobType=4&jobType=5。
+    # 注意这不是严格过滤（仍会混入其他类型），详情队列按同一集合再判一次。
     if job_type == '实习':
-        url += '&jobType=4'
+        url += ''.join('&jobType=%d' % t for t in BOSS_DETAIL_JOB_TYPES)
     print('\nBOSS 列表：%s / %s（city=%s）' % (keyword, city, city_code))
 
     jobs = []
@@ -201,8 +210,8 @@ def _collect_list(page, keyword, city, limit, batch_id, stats, job_type=None, ma
                 continue
             seen.add(job_key)
             # 列表行无论什么岗位类型都会由解析阶段全量入库；
-            # 这里只决定详情队列：只抓实习岗（jobType=4）。
-            if job.get('jobType') != 4:
+            # 这里只决定详情队列：类型必须落在 BOSS_DETAIL_JOB_TYPES 里（现在是 (4,)）。
+            if job.get('jobType') not in BOSS_DETAIL_JOB_TYPES:
                 continue
             new_jobs.append({
                 'job_key': job_key,
