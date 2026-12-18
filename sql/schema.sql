@@ -122,14 +122,15 @@ CREATE TABLE IF NOT EXISTS ods_boss_job_list (
 
 CREATE TABLE IF NOT EXISTS ods_boss_job_detail (
   -- 系统列
-  sys_trigger_list_id BIGINT UNSIGNED NULL COMMENT '首次触发抓取的列表行 sys_id，允许 NULL',
+  sys_id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '自增主键，一次详情抓取一行',
+  sys_trigger_list_id BIGINT UNSIGNED NULL COMMENT '触发本次抓取的列表行 sys_id（同日多批次以最后一次为准）',
   sys_batch_id        VARCHAR(64)     NOT NULL COMMENT '采集批次，对应 ods_crawl_log.batch_id',
   sys_crawl_date      DATE            NOT NULL COMMENT '采集日期',
   sys_raw_file        VARCHAR(255)    NULL COMMENT '原始报文路径（血缘）',
   sys_content_hash    CHAR(32)        NULL COMMENT '报文 MD5',
   sys_parser_version  VARCHAR(16)     NULL COMMENT '解析器版本，重放时区分新旧结果',
-  sys_fetched_at      DATETIME        NULL COMMENT '最近一次抓取时间',
-  sys_crawl_log_id    BIGINT UNSIGNED NULL COMMENT '最近一次抓取该详情的 detail 请求，关联 ods_crawl_log.id',
+  sys_fetched_at      DATETIME        NULL COMMENT '本次抓取时间（一次抓取一行，不覆盖历史）',
+  sys_crawl_log_id    BIGINT UNSIGNED NULL COMMENT '产生这一行的 detail 请求，关联 ods_crawl_log.id；唯一键',
   -- 接口原始字段：jobInfo
   encryptId           VARCHAR(64)     NOT NULL COMMENT '岗位唯一标识（= 列表表 encryptJobId）',
   jobName             VARCHAR(255)    NULL COMMENT '岗位名称',
@@ -192,10 +193,13 @@ CREATE TABLE IF NOT EXISTS ods_boss_job_detail (
   large               VARCHAR(512)    NULL COMMENT 'HR 大头像',
   tagIconUrl          VARCHAR(512)    NULL COMMENT '标签图标',
   avatarStickerUrl    VARCHAR(512)    NULL COMMENT '头像贴纸',
-  PRIMARY KEY (encryptId, sys_crawl_date),
+  PRIMARY KEY (sys_id),
+  UNIQUE KEY uk_crawl_log (sys_crawl_log_id),
   KEY idx_trigger (sys_trigger_list_id),
-  KEY idx_crawl_date (sys_crawl_date)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='BOSS岗位详情贴源表（一行=一个岗位一天）';
+  KEY idx_crawl_date (sys_crawl_date),
+  KEY idx_job_date (encryptId, sys_crawl_date),
+  KEY idx_job_fetch (encryptId, sys_fetched_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='BOSS岗位详情贴源表（一行=一次详情抓取，历史不覆盖）';
 
 -- ------------------------------------------------------------
 -- 3. 实习僧岗位贴源表
