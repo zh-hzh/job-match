@@ -84,6 +84,20 @@ TRIGGER_SQL = """
 """
 
 
+# 详情补列表独有字段：区县/商圈/每周天数/最少实习月数只有列表接口返回，
+# 按触发本次详情的列表行（sys_trigger_list_id）回填，保证与 JD 来自同一次观测。
+# 指针指向更早日期的列表行也照取——岗位属性很少变，留 NULL 反而丢信息。
+DETAIL_LIST_FIELDS_SQL = """
+    UPDATE ods_boss_job_detail d
+      JOIN ods_boss_job_list l ON l.sys_id = d.sys_trigger_list_id
+       SET d.areaDistrict     = l.areaDistrict,
+           d.businessDistrict = l.businessDistrict,
+           d.daysPerWeekDesc  = l.daysPerWeekDesc,
+           d.leastMonthDesc   = l.leastMonthDesc
+     WHERE d.sys_batch_id = %s
+"""
+
+
 def _list_values(row, log, crawl_date):
     values = [row.get(c) for c in LIST_FIELDS]
     values.extend([
@@ -153,6 +167,8 @@ def parse_batch(batch_id):
 
     # 详情先入库、列表后解析的批次也能补上指针
     execute(TRIGGER_SQL, (batch_id,))
+    # 指针补齐后回填列表独有的 4 个字段（可重复执行，每次覆盖为最新值）
+    execute(DETAIL_LIST_FIELDS_SQL, (batch_id,))
 
     print('BOSS ODS 解析完成：%d 条（batch=%s）' % (written, batch_id))
     return written
