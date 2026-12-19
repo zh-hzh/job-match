@@ -542,29 +542,10 @@ CREATE TABLE IF NOT EXISTS ads_application (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='ADS投递记录';
 
 -- ------------------------------------------------------------
--- 9. 采集运行统计
---    一次连续采集（矩阵里的所有关键词/城市）算一行，由 run_dwd 结束时计算。
+-- 9. 采集运行统计（2026-12-19 删除，迁移 028）
+--    原 ads_crawl_stat 零读取方，且由 DWD 任务直接读 ODS 聚合（跳过 DWD），
+--    违反「单向、不跳层」。要看采集量用 ods_crawl_log + ods_*_job 直接查。
 -- ------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS ads_crawl_stat (
-  run_id            VARCHAR(32) NOT NULL COMMENT '采集运行号（按批次时间聚合）',
-  platform          VARCHAR(16) NOT NULL COMMENT '平台 boss/shixiseng',
-  crawl_date        DATE        NOT NULL COMMENT '采集日期',
-  batch_count       INT         NOT NULL DEFAULT 0 COMMENT '本次运行包含的关键词/城市批次数',
-  raw_rows          INT         NOT NULL DEFAULT 0 COMMENT '抓取到的岗位行数（含重复）',
-  unique_jobs       INT         NOT NULL DEFAULT 0 COMMENT '去重后的岗位数',
-  duplicate_rows    INT         NOT NULL DEFAULT 0 COMMENT '重复行数 = raw_rows - unique_jobs',
-  new_jobs          INT         NOT NULL DEFAULT 0 COMMENT '首次出现的岗位数',
-  updated_jobs      INT         NOT NULL DEFAULT 0 COMMENT '之前出现过、本次再次出现的岗位数',
-  invalid_jobs      INT         NOT NULL DEFAULT 0 COMMENT '本次岗位中当前已失效的数量',
-  failed_requests   INT         NOT NULL DEFAULT 0 COMMENT '失败的请求数',
-  duration_seconds  INT         NULL COMMENT '本次运行耗时（秒）',
-  started_at        DATETIME    NULL COMMENT '最早抓取时间',
-  finished_at       DATETIME    NULL COMMENT '最晚抓取时间',
-  created_at        DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (run_id, platform),
-  KEY idx_crawl_stat_date (crawl_date)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='采集运行统计';
-
 -- ------------------------------------------------------------
 -- 10. 指标口径：不建表（2026-12-17 起）
 --     原 dim_metric 无任何代码读取，规则升版后未同步（停在 ads-v10），

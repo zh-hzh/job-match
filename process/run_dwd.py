@@ -6,10 +6,10 @@
   dwd_job           一个 (platform, job_key) 一行：最近一次观测的画像 + 跨天列
 
 一次运行的顺序：
-  1. 读 ODS（BOSS 列表+详情 UNION / 实习僧观测行），按 (job_key, crawl_date) 合并后写快照
+  1. 读 ODS（BOSS 详情 / 实习僧观测行），按 (job_key, crawl_date) 合并后写快照
   2. 对今天出现过的岗位，按快照日期升序合并（后一天的非空值覆盖前一天）后写 dwd_job
-  3. 汇总 ads_crawl_stat
 
+只做 DWD：不写任何 ads_ 表（2026-12-19 移除了 build_crawl_stats，采集统计不再由 DWD 任务写）。
 不在 DWD 判在架/失效：那是业务结论，由下游按 platform_offline + last_seen_date + 阈值算。
 """
 
@@ -491,23 +491,6 @@ JOB_SQL = """
               if c not in ('platform', 'job_key')),
 )
 
-STAT_SQL = """
-    INSERT INTO ads_crawl_stat
-      (run_id, platform, crawl_date, batch_count, raw_rows, unique_jobs,
-       duplicate_rows, new_jobs, updated_jobs, invalid_jobs, failed_requests,
-       duration_seconds, started_at, finished_at)
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-    ON DUPLICATE KEY UPDATE
-      crawl_date = VALUES(crawl_date), batch_count = VALUES(batch_count),
-      raw_rows = VALUES(raw_rows), unique_jobs = VALUES(unique_jobs),
-      duplicate_rows = VALUES(duplicate_rows), new_jobs = VALUES(new_jobs),
-      updated_jobs = VALUES(updated_jobs), invalid_jobs = VALUES(invalid_jobs),
-      failed_requests = VALUES(failed_requests),
-      duration_seconds = VALUES(duration_seconds),
-      started_at = VALUES(started_at), finished_at = VALUES(finished_at)
-"""
-
-
 def _batch_write(sql, rows, columns, batch_size=500):
     pending = []
     count = 0
@@ -598,99 +581,6 @@ def crawl_health(platform, min_rows=500):
     return int(rows[0]['c']) >= min_rows
 
 
-def build_crawl_stats(inactive_days):
-    """把连续采集的多个关键词/城市批次合并成一次运行，写入 ads_crawl_stat。"""
-    batches = query("""
-        SELECT batch_id, platform, MIN(fetched_at) AS started_at,
-               MAX(fetched_at) AS finished_at,
-               SUM(status = 'failed') AS failed_requests
-        FROM ods_crawl_log
-        WHERE fetched_at >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)
-        GROUP BY batch_id, platform
-        ORDER BY platform, started_at
-    """)
-    # 同一平台连续批次间隔超过 2 小时，视为新的一次采集
-    sessions = []
-    current = None
-    for b in batches:
-        if not b['started_at']:
-            continue
-        if (current is None or b['platform'] != current['platform']
-                or (b['started_at'] - current['finished_at']).total_seconds() > 7200):
-            current = {'platform': b['platform'], 'batches': [],
-                       'started_at': b['started_at'],
-                       'finished_at': b['finished_at'], 'failed_requests': 0}
-            sessions.append(current)
-        current['batches'].append(b['batch_id'])
-        current['finished_at'] = max(current['finished_at'], b['finished_at'])
-        current['failed_requests'] += int(b['failed_requests'] or 0)
-
-    execute("DELETE FROM ads_crawl_stat WHERE crawl_date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)")
-    count = 0
-    for s in sessions:
-        if s['platform'] not in ('boss', 'shixiseng') or not s['batches']:
-            continue
-        marks = ','.join(['%s'] * len(s['batches']))
-        params = tuple(s['batches'])
-        if s['platform'] == 'boss':
-            agg = query(f"""
-                SELECT COUNT(*) AS raw_rows, COUNT(DISTINCT job_key) AS unique_jobs
-                FROM (
-                  SELECT encryptJobId AS job_key FROM ods_boss_job_list
-                  WHERE sys_batch_id IN ({marks})
-                  UNION ALL
-                  SELECT encryptId FROM ods_boss_job_detail
-                  WHERE sys_batch_id IN ({marks})
-                ) x
-            """, params * 2)[0]
-            keys_sub = (
-                f"SELECT encryptJobId AS job_key FROM ods_boss_job_list "
-                f"WHERE sys_batch_id IN ({marks}) "
-                f"UNION SELECT encryptId FROM ods_boss_job_detail "
-                f"WHERE sys_batch_id IN ({marks})"
-            )
-            keys_params = params * 2
-        else:
-            agg = query(f"""
-                SELECT COUNT(*) AS raw_rows, COUNT(DISTINCT o.job_key) AS unique_jobs
-                FROM ods_shixiseng_job o
-                JOIN ods_crawl_log l ON l.id = o.sys_crawl_log_id
-                WHERE l.platform = %s AND l.batch_id IN ({marks})
-            """, (s['platform'],) + params)[0]
-            keys_sub = (
-                f"SELECT o.job_key FROM ods_shixiseng_job o "
-                f"JOIN ods_crawl_log l ON l.id = o.sys_crawl_log_id "
-                f"WHERE l.platform = %s AND l.batch_id IN ({marks})"
-            )
-            keys_params = (s['platform'],) + params
-        if not agg['raw_rows']:
-            continue
-        batch_date = s['started_at'].date()
-        # invalid：平台标记失效，或超过阈值没再被观测到（与下游筛选口径一致）
-        quality = query(f"""
-            SELECT
-              SUM(d.first_seen_date = %s) AS new_jobs,
-              SUM(d.first_seen_date < %s) AS updated_jobs,
-              SUM(COALESCE(d.platform_offline, 0) = 1
-                  OR d.last_seen_date <= DATE_SUB(%s, INTERVAL %s DAY)) AS invalid_jobs
-            FROM dwd_job d
-            WHERE d.platform = %s AND d.job_key IN ({keys_sub})
-        """, (batch_date, batch_date, batch_date, inactive_days,
-              s['platform']) + keys_params)[0]
-        duration = int((s['finished_at'] - s['started_at']).total_seconds())
-        run_id = 'run_' + s['started_at'].strftime('%Y%m%d_%H%M')
-        execute(STAT_SQL, (
-            run_id, s['platform'], batch_date, len(s['batches']),
-            agg['raw_rows'], agg['unique_jobs'],
-            agg['raw_rows'] - agg['unique_jobs'],
-            int(quality['new_jobs'] or 0), int(quality['updated_jobs'] or 0),
-            int(quality['invalid_jobs'] or 0), s['failed_requests'],
-            duration, s['started_at'], s['finished_at'],
-        ))
-        count += 1
-    print(f"ads_crawl_stat 写入 {count} 次采集运行")
-
-
 def main(full=False):
     inactive_days = int(os.getenv('JOB_MATCH_INACTIVE_DAYS', '7'))
     total = 0
@@ -708,7 +598,6 @@ def main(full=False):
           + ('（全量重建）' if full else '（仅刷新今天出现过的岗位）'))
     print(f'在架口径参考：platform_offline 未标记且 {inactive_days} 天内观测到 '
           f"{query('SELECT COUNT(*) AS c FROM dwd_job WHERE COALESCE(platform_offline, 0) = 0 AND last_seen_date >= DATE_SUB(CURDATE(), INTERVAL %s DAY)', (inactive_days,))[0]['c']} 个")
-    build_crawl_stats(inactive_days)
 
 
 if __name__ == '__main__':
