@@ -2,10 +2,11 @@
 """BOSS 采集：浏览器抓列表/详情接口，原文落盘 + 写 ods_crawl_log。"""
 
 import json
+import os
 import re
 import sys
 import time
-from datetime import date
+from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
 from DrissionPage import WebPage
@@ -47,14 +48,28 @@ def _safe_name(value):
     return re.sub(r'[\\/:*?"<>|\s]+', '_', value or '').strip('_') or 'all'
 
 
+def _detail_state_path():
+    """当日详情去重的落盘标记：解析在采集之后，查库判重拦不住同一天跨进程的重复请求。"""
+    d = os.path.join('data', 'state')
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, 'detail_seen_%s.txt' % date.today().strftime('%Y%m%d'))
+
+
 def _detail_done(job_key, on_date=None):
     """同一天已经抓过详情的岗位不再重复请求（跨关键词/城市去重）。
 
     判重日期由调用方传入、默认本机当天，不用 MySQL 的 CURDATE()：
-    解析落库用的是请求时间（fetched_at）的日期，两者跨零点会错位，
-    出现「判重说没有、写进去算昨天」。
+    解析落库用的是请求时间（fetched_at）的日期，两者跨零点会错位。
+    除了查库，还看当天落盘标记：同一轮里各组合是独立进程，库要等解析才更新，
+    只查库会把同一岗位重复请求（12-19 实测多发了 25~42 次）。
     """
     on_date = on_date or date.today()
+    try:
+        with open(_detail_state_path(), encoding='utf-8') as f:
+            if job_key in f.read().split():
+                return True
+    except OSError:
+        pass
     try:
         rows = query(
             'SELECT 1 AS x FROM ods_boss_job_detail '
@@ -65,6 +80,14 @@ def _detail_done(job_key, on_date=None):
     except Exception:
         # 表还没建/查询失败时不跳过，宁可多抓一次
         return False
+
+
+def _mark_detail_done(job_key):
+    try:
+        with open(_detail_state_path(), 'a', encoding='utf-8') as f:
+            f.write(job_key + '\n')
+    except OSError:
+        pass
 
 
 def _need_login(page):
@@ -259,7 +282,7 @@ def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
     if _detail_done(job_key):
         stats['detail_skipped'] += 1
         print('  · 跳过详情（今天已抓过）：%s' % job_key)
-        return
+        return 'skip'
     try:
         sid = job.get('security_id')
         if not sid:
@@ -277,19 +300,30 @@ def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
                     error_msg='详情页取不到 securityId/job_id',
                 )
                 stats['detail_failed'] += 1
-                return
+                return 'fail'
             sid, jid = m_sid.group(1), m_jid.group(1)
         else:
             jid = job_key
 
+        # 详情接口可能返回 HTTP 200 但内容只是 {"seed","name","ts"}（反爬降级）。
+        # 必须校验 jobInfo，否则会记成 success、解析时静默跳过，岗位凭空消失
+        # （12-19 有 17 个实习岗就是这么丢的）。抓到降级响应先重试一次。
         api_url = ('https://www.zhipin.com/wapi/zpgeek/job/detail.json'
                    '?securityId=%s&jobId=%s' % (sid, jid))
-        page.listen.start(DETAIL_API)
-        page.get(api_url)
-        r = page.listen.wait(timeout=8)
-        page.listen.stop()
+        body = None
+        for attempt in (1, 2):
+            page.listen.start(DETAIL_API)
+            page.get(api_url)
+            r = page.listen.wait(timeout=8)
+            page.listen.stop()
+            body = _body(r)
+            if body and (body.get('zpData') or {}).get('jobInfo'):
+                break
+            print('  ⚠ 详情响应无 jobInfo（第 %d 次）：%s'
+                  % (attempt, job_key), flush=True)
+            if attempt == 1:
+                time.sleep(SLEEP_DETAIL * 2)
 
-        body = _body(r)
         if not body:
             log_request(
                 batch_id=batch_id, platform='boss', data_type='detail',
@@ -299,7 +333,31 @@ def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
                 error_msg='详情接口无响应',
             )
             stats['detail_failed'] += 1
-            return
+            return 'fail'
+
+        info = (body.get('zpData') or {}).get('jobInfo') or {}
+        if not info:
+            log_request(
+                batch_id=batch_id, platform='boss', data_type='detail',
+                keyword=keyword, city_param=city, job_type_param=job_type, url=url,
+                parent_log_id=job.get('list_log_id'), fetched_count=1,
+                status='failed',
+                error_msg='响应无 jobInfo（疑似降级/风控），重试 1 次仍无',
+            )
+            stats['detail_failed'] += 1
+            stats['detail_fake'] = stats.get('detail_fake', 0) + 1
+            return 'fake'
+        if info.get('encryptId') and info['encryptId'] != job_key:
+            log_request(
+                batch_id=batch_id, platform='boss', data_type='detail',
+                keyword=keyword, city_param=city, job_type_param=job_type, url=url,
+                parent_log_id=job.get('list_log_id'), fetched_count=1,
+                status='failed',
+                error_msg='详情响应岗位不一致：期望 %s，实际 %s'
+                          % (job_key, info['encryptId']),
+            )
+            stats['detail_failed'] += 1
+            return 'fail'
 
         rel, md5 = save_raw(
             'boss', batch_id, 'detail', job_key,
@@ -313,7 +371,9 @@ def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
         )
         stats['detail_success'] += 1
         stats['jobs'] += 1
+        _mark_detail_done(job_key)
         print('  ✅ %s' % job_key)
+        return 'ok'
     except Exception as exc:
         try:
             page.listen.stop()
@@ -328,6 +388,7 @@ def _crawl_detail(page, job, keyword, city, batch_id, stats, job_type=None):
         )
         stats['detail_failed'] += 1
         print('  ⚠ 详情失败：%s（%s）' % (job_key, exc))
+        return 'fail'
     finally:
         time.sleep(SLEEP_DETAIL)
 
@@ -348,6 +409,7 @@ def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None, 
         'detail_success': 0,
         'detail_failed': 0,
         'detail_skipped': 0,
+        'detail_fake': 0,
         'jobs': 0,
         'blocked': False,
     }
@@ -384,8 +446,24 @@ def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None, 
         jobs = _collect_list(page, keyword, city, limit, batch_id, stats, job_type,
                              max_pages=max_pages, min_new=min_new, soft_stop=soft_stop)
         if with_detail:
+            # 连续拿到「无 jobInfo」的降级响应说明已被盯上：先停 30 分钟再跑，
+            # 继续打只会把解封时间往后推。
+            fake_streak = 0
             for job in jobs:
-                _crawl_detail(page, job, keyword, city, batch_id, stats, job_type)
+                result = _crawl_detail(page, job, keyword, city, batch_id, stats, job_type)
+                if result == 'fake':
+                    fake_streak += 1
+                    if fake_streak >= 3:
+                        until = set_block_until(
+                            'boss', datetime.now() + timedelta(minutes=30),
+                            '连续 3 次详情响应无 jobInfo（疑似降级）')
+                        stats['blocked'] = True
+                        stats['blocked_until'] = until.strftime('%Y-%m-%d %H:%M')
+                        print('  ⛔ 连续 3 次详情响应无 jobInfo，暂停 30 分钟（%s）'
+                              % stats['blocked_until'], flush=True)
+                        break
+                else:
+                    fake_streak = 0
     finally:
         print('浏览器保持打开，下次采集复用登录态', flush=True)
 

@@ -134,6 +134,7 @@ def parse_batch(batch_id):
     )
 
     written = 0
+    skipped_no_job = 0
     for log in logs:
         path = os.path.join(RAW_DIR, log['file_path'])
         try:
@@ -161,6 +162,11 @@ def parse_batch(batch_id):
             zp = body.get('zpData') or {}
             row = parse_detail_item(zp)
             if not row['encryptId']:
+                # 详情响应没有 jobInfo（反爬降级，只有 seed/name/ts）时取不到 encryptId，
+                # 静默跳过会让岗位凭空消失，必须留痕（12-19 丢了 17 个实习岗）
+                skipped_no_job += 1
+                print('  ⚠ 详情原文无 encryptId，跳过：%s（jobInfo=%s）'
+                      % (log['file_path'], bool(zp.get('jobInfo'))))
                 continue
             executemany(DETAIL_SQL, [_detail_values(row, log, crawl_date)])
             written += 1
@@ -171,4 +177,7 @@ def parse_batch(batch_id):
     execute(DETAIL_LIST_FIELDS_SQL, (batch_id,))
 
     print('BOSS ODS 解析完成：%d 条（batch=%s）' % (written, batch_id))
+    if skipped_no_job:
+        print('  ⚠ 其中 %d 条详情原文无岗位信息，未入库（疑似降级响应），'
+              '需重抓' % skipped_no_job)
     return written
