@@ -12,7 +12,7 @@ from urllib.parse import quote
 from DrissionPage import WebPage
 
 from common.browser_session import focus_browser
-from common.block_state import parse_block_until, set_block_until
+from common.block_state import get_block_until, parse_block_until, set_block_until
 from common.db import query
 from common.raw_store import log_request, new_batch_id, save_raw
 from .config import (
@@ -470,4 +470,121 @@ def crawl(keyword, city, limit, batch_id=None, with_detail=True, job_type=None, 
     # 实际消耗的请求数：翻页 + 详情（跳过的详情没发请求，不算）
     stats['requests'] = stats['list_pages'] + stats['detail_success'] + stats['detail_failed']
     print('\nBOSS 采集完成：%s' % stats)
+    return batch_id, stats
+
+
+def backfill_details(limit=0, batch_id=None):
+    """补抓当天「列表里出现过、但还没有详情行」的目标类型岗位。
+
+    数据源是列表表：它记录今天哪些组合抓到哪些岗位，并带 detail 接口所需的
+    securityId，所以补抓不用重新翻列表，一条详情一个请求。
+    只补 ODS（写 raw + crawl_log，解析后进详情表），不直接改 DWD。
+
+    limit 为候选岗位上限（0=不限）。降级响应会重试 1 次，实际请求数最坏是
+    候选数的 2 倍，调用方按这个比例预留当日额度。
+
+    Returns:
+        (batch_id, stats)
+    """
+    batch_id = batch_id or new_batch_id()
+    stats = {
+        'list_pages': 0,
+        'detail_success': 0,
+        'detail_failed': 0,
+        'detail_skipped': 0,
+        'detail_fake': 0,
+        'jobs': 0,
+        'blocked': False,
+        'backfill_candidates': 0,
+    }
+    today = date.today()
+    # 类型集合读配置（现在是 (4,)），不写死，和列表阶段的详情队列保持一致
+    types = ', '.join(str(int(t)) for t in BOSS_DETAIL_JOB_TYPES)
+    sql = """
+        SELECT l.encryptJobId  AS job_key,
+               l.securityId    AS security_id,
+               l.sys_crawl_log_id AS list_log_id,
+               l.sys_keyword   AS keyword,
+               l.sys_city_param AS city
+        FROM ods_boss_job_list l
+        JOIN (SELECT encryptJobId, MAX(sys_id) AS mid
+              FROM ods_boss_job_list
+              WHERE sys_crawl_date = %s AND jobType IN (%s)
+              GROUP BY encryptJobId) t ON t.mid = l.sys_id
+        WHERE NOT EXISTS (
+              SELECT 1 FROM ods_boss_job_detail d
+              WHERE d.encryptId = l.encryptJobId AND d.sys_crawl_date = %s)
+        ORDER BY l.sys_id
+    """ % ('%s', types, '%s')
+    rows = query(sql, (today, today))
+    stats['backfill_candidates'] = len(rows)
+    if limit:
+        rows = rows[:limit]
+    print('\nBOSS 详情补抓：今日候选 %d 个，本次补 %d 个（类型 %s）'
+          % (stats['backfill_candidates'], len(rows), types), flush=True)
+    if not rows:
+        return batch_id, stats
+
+    until = get_block_until('boss')
+    if until and until > datetime.now():
+        print('  ⛔ BOSS 限制中（%s 才恢复），本次不补抓'
+              % until.strftime('%m-%d %H:%M'), flush=True)
+        stats['blocked'] = True
+        stats['blocked_until'] = until.strftime('%Y-%m-%d %H:%M')
+        return batch_id, stats
+
+    print('  [browser] 连接/启动 BOSS 自动化浏览器（9222）...', flush=True)
+    page = WebPage(chromium_options=co)
+    print('  [browser] 已连接，检查登录状态...', flush=True)
+    try:
+        if not _ensure_login(page):
+            # 补抓失败不代表数据错了，只是缺口还在；退出码非 0 让上游看得见
+            print('  ❌ 登录未完成，本次补抓不计为成功', flush=True)
+            sys.exit(2)
+
+        blocked, block_until = _detect_blocked(page)
+        if blocked:
+            block_until = set_block_until('boss', block_until, '补抓前已是访问受限页')
+            print('  ⛔ BOSS 账号受限，%s 才恢复，本次不补抓'
+                  % block_until.strftime('%m-%d %H:%M'), flush=True)
+            stats['blocked'] = True
+            stats['blocked_until'] = block_until.strftime('%Y-%m-%d %H:%M')
+            return batch_id, stats
+
+        try:
+            page.set.blocked_urls([
+                '*.png', '*.jpg', '*.jpeg', '*.gif', '*.webp', '*.svg', '*.ico',
+                '*.mp4', '*.mp3'])
+        except Exception as exc:
+            print('  [browser] 资源拦截未生效：%s' % exc, flush=True)
+
+        fake_streak = 0
+        for row in rows:
+            job = {
+                'job_key': row['job_key'],
+                'url': 'https://www.zhipin.com/job_detail/%s.html' % row['job_key'],
+                'security_id': row['security_id'],
+                'list_log_id': row['list_log_id'],
+            }
+            # 关键词/城市取当初抓到它的那条列表行，日志里能还原它是从哪个组合来的
+            result = _crawl_detail(page, job, row.get('keyword'), row.get('city'),
+                                   batch_id, stats, None)
+            if result == 'fake':
+                fake_streak += 1
+                if fake_streak >= 3:
+                    block_until = set_block_until(
+                        'boss', datetime.now() + timedelta(minutes=30),
+                        '补抓连续 3 次详情响应无 jobInfo（疑似降级）')
+                    stats['blocked'] = True
+                    stats['blocked_until'] = block_until.strftime('%Y-%m-%d %H:%M')
+                    print('  ⛔ 补抓连续 3 次详情响应无 jobInfo，暂停 30 分钟（%s）'
+                          % stats['blocked_until'], flush=True)
+                    break
+            else:
+                fake_streak = 0
+    finally:
+        print('浏览器保持打开，下次采集复用登录态', flush=True)
+
+    stats['requests'] = stats['list_pages'] + stats['detail_success'] + stats['detail_failed']
+    print('\nBOSS 补抓完成：%s' % stats)
     return batch_id, stats

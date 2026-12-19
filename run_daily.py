@@ -19,6 +19,9 @@
 - BOSS 每天请求硬预算 1000 次（实测 1093 / 1243 / 1293 次触发限制，留约 90 余量），
   城市页数配额（上海/徐州 10 页，南京/苏州/杭州 9 页，无锡/常州 7 页）决定覆盖深度，
   不再用软停止——历史原文验证过它会截掉 15%~30% 的实习岗。
+- BOSS 组合跑完后用当日剩余额度补抓：按列表行补「今天出现过、但还没有详情行」的岗位
+  （`run_crawl.py --backfill`）。DWD 只读详情，漏掉的详情等于当天没有观测，
+  补抓才能保证「发现的实习岗都有观测」。
 - 数据库中 WSL MySQL 未启动时，脚本会尝试拉起并常驻 WSL，避免采集途中 MySQL 停掉。
 - 每条采集失败不会中断整体流程，最后统一汇总失败项。
 - `--realtime` 只做增量评估和面板刷新，不会自动投递。
@@ -320,6 +323,34 @@ def crawl(keywords, cities_override, boss_limit, sx_limit, sx_max_pages, distro,
                       flush=True)
                 return
         print('\n[%s] 组合跑完，今日累计 %d 次请求' % (name, used), flush=True)
+        if platform == 'boss':
+            # 组合阶段可能漏掉详情（降级响应/失败），列表表里却记着这些岗位。
+            # 用当日剩余额度按列表行补一遍，保证「今天出现过的实习岗都有详情行」。
+            # 降级响应会重试 1 次，一条候选最坏 2 次请求，所以候选上限按剩余额度一半预留。
+            left = BOSS_DAILY_BUDGET - used
+            cap = left // 2
+            if cap <= 0:
+                print('\n[BOSS] 剩余额度 %d 不够补抓（每条候选预留 2 次请求），跳过详情补抓'
+                      % left, flush=True)
+                return
+            print('\n[BOSS] 开始详情补抓（候选上限 %d，剩余额度 %d）'
+                  % (cap, left), flush=True)
+            stats_path = os.path.join(
+                tempfile.gettempdir(), 'jm_stats_%s.json' % uuid.uuid4().hex)
+            rc = run([PY, str(ROOT / 'run_crawl.py'), '--platform', 'boss',
+                      '--backfill', '--parse', '--limit', str(cap),
+                      '--stats-json', stats_path], dry_run=dry_run)
+            stats = _read_stats(stats_path, dry_run)
+            used += int(stats.get('requests') or 0)
+            print('[BOSS] 补抓结束：候选 %d，成功 %d，失败 %d，今日累计 %d 次请求'
+                  % (stats.get('backfill_candidates', 0), stats.get('detail_success', 0),
+                     stats.get('detail_failed', 0), used), flush=True)
+            if rc != 0:
+                print('  ⚠ 补抓未正常完成（exit=%s），未补齐的岗位下次开跑会再补'
+                      % rc, flush=True)
+            if stats.get('blocked_until'):
+                print('  ⚠ 补抓触发风控：%s 恢复，今日不再请求 BOSS'
+                      % stats['blocked_until'], flush=True)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(run_platform, ('boss', 'shixiseng')))

@@ -8,7 +8,7 @@ import sys
 from common.raw_store import new_batch_id
 from process.parse_boss import parse_batch as parse_boss_batch
 from process.parse_shixiseng import parse_batch as parse_shixiseng_batch
-from sources.boss.crawler import crawl as crawl_boss
+from sources.boss.crawler import backfill_details, crawl as crawl_boss
 from sources.shixiseng.crawler import crawl as crawl_shixiseng
 
 try:
@@ -22,10 +22,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='岗位采集 → 原文 → ODS')
     parser.add_argument('--platform', default='shixiseng',
                         choices=['shixiseng', 'boss'])
-    parser.add_argument('--keyword', required=True, help='搜索关键词')
+    parser.add_argument('--keyword', help='搜索关键词（--backfill 时不需要）')
     parser.add_argument('--city', default='全国', help='城市参数')
     parser.add_argument('--limit', type=int, default=20,
-                        help='BOSS 为该组合的详情上限（0=不限）；实习僧为每页条数')
+                        help='BOSS 为该组合的详情上限（0=不限）；--backfill 时为补抓候选上限；'
+                             '实习僧为每页条数')
     parser.add_argument('--max-pages', type=int, default=3,
                         help='最多翻多少页（BOSS 为硬上限，0=只受软停止约束；实习僧每页最多 --limit 条）')
     parser.add_argument('--min-new-per-page', type=int,
@@ -35,6 +36,8 @@ def main(argv=None):
     parser.add_argument('--batch-id', help='不填则自动生成')
     parser.add_argument('--no-detail', action='store_true',
                         help='BOSS 只抓列表，不抓详情')
+    parser.add_argument('--backfill', action='store_true',
+                        help='BOSS 详情补抓：补当天列表里出现过、但还没有详情行的岗位（不翻列表）')
     parser.add_argument('--job-type', choices=['实习', '全职'],
                         help='岗位类型，写入 ods_crawl_log.job_type_param；不传则 NULL')
     parser.add_argument('--parse', action='store_true',
@@ -45,7 +48,13 @@ def main(argv=None):
 
     batch_id = args.batch_id or new_batch_id()
 
-    if args.platform == 'boss':
+    if args.platform == 'boss' and args.backfill:
+        _, stats = backfill_details(limit=args.limit, batch_id=batch_id)
+        if args.parse:
+            parse_boss_batch(batch_id)
+    elif args.platform == 'boss':
+        if not args.keyword:
+            parser.error('BOSS 采集需要 --keyword（只补详情请用 --backfill）')
         _, stats = crawl_boss(
             keyword=args.keyword,
             city=args.city,
@@ -60,6 +69,8 @@ def main(argv=None):
         if args.parse:
             parse_boss_batch(batch_id)
     else:
+        if not args.keyword:
+            parser.error('实习僧采集需要 --keyword')
         _, stats = crawl_shixiseng(
             keyword=args.keyword,
             city=args.city,

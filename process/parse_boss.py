@@ -71,12 +71,15 @@ DETAIL_SQL = _insert_sql(
     ('encryptId', 'sys_crawl_date'),
 )
 
-# 详情行溯源：优先取同批次触发它的列表行，没有则退回该岗位最早的一条列表行
+# 详情行溯源：优先取同批次触发它的列表行，其次同一天抓到的列表行（补抓批次
+# 没有列表行，必须靠这一档指到当天那条），最后退回该岗位最早的一条列表行
 TRIGGER_SQL = """
     UPDATE ods_boss_job_detail d
     SET d.sys_trigger_list_id = COALESCE(
       (SELECT MIN(l.sys_id) FROM ods_boss_job_list l
        WHERE l.encryptJobId = d.encryptId AND l.sys_batch_id = d.sys_batch_id),
+      (SELECT MIN(l.sys_id) FROM ods_boss_job_list l
+       WHERE l.encryptJobId = d.encryptId AND l.sys_crawl_date = d.sys_crawl_date),
       (SELECT MIN(l.sys_id) FROM ods_boss_job_list l
        WHERE l.encryptJobId = d.encryptId)
     )
