@@ -61,9 +61,10 @@ JOB_COLUMNS = (('platform', 'job_key')
 
 # ------------------------------------------------------------
 # ODS 数据源
-# BOSS 列表/详情两张表 UNION 成「按岗位观测」的输入，实习僧只有详情观测。
-# 这里只做列重命名和类型转换（如 jobType 数字 → 原文文本、标签 JSON → 空格文本），
-# 不加工业务口径；派生字段在 _derive 里生成。
+# 只读详情类观测：BOSS 详情表 + 实习僧表。
+# 列表表（ods_boss_job_list）是采集记录，回答「哪些组合抓到哪些岗位」，
+# 不进 DWD；它独有的 4 个字段已在迁移 027 按指针回填进详情表。
+# 这里只做列重命名和类型转换；派生字段在 _derive 里生成。
 # ------------------------------------------------------------
 
 def _json_tags(column):
@@ -73,42 +74,6 @@ def _json_tags(column):
 
 
 BOSS_ODS_UNION = """
-  SELECT
-    l.sys_id AS id,
-    l.sys_crawl_log_id AS crawl_log_id,
-    l.sys_crawl_date AS crawl_date,
-    l.encryptJobId AS job_key,
-    'list' AS source,
-    CONCAT('https://www.zhipin.com/job_detail/', l.encryptJobId, '.html') AS url,
-    l.jobName AS title,
-    l.brandName AS company,
-    l.cityName AS city_name,
-    l.areaDistrict AS area,
-    l.businessDistrict AS business_area,
-    NULL AS address,
-    l.salaryDesc AS salary_raw,
-    l.jobExperience AS experience_raw,
-    l.jobDegree AS degree_raw,
-    CAST(l.jobType AS CHAR) AS job_type_raw,
-    l.daysPerWeekDesc AS days_per_week_raw,
-    l.leastMonthDesc AS intern_duration_raw,
-    l.brandStageName AS company_stage,
-    l.brandScaleName AS company_scale_raw,
-    l.brandIndustry AS industry,
-    %s AS skills_raw,
-    %s AS tags_raw,
-    NULL AS company_info,
-    NULL AS jd_text,
-    l.bossName AS hr_name,
-    l.bossTitle AS hr_title,
-    l.bossOnline AS hr_online,
-    NULL AS hr_active,
-    l.proxyJob AS proxy_raw,
-    CASE WHEN l.jobValidStatus IS NULL THEN NULL
-         WHEN l.jobValidStatus = 1 THEN 0 ELSE 1 END AS platform_offline,
-    NULL AS deadline
-  FROM ods_boss_job_list l
-  UNION ALL
   SELECT
     d.sys_crawl_log_id AS id,
     d.sys_crawl_log_id AS crawl_log_id,
@@ -144,8 +109,7 @@ BOSS_ODS_UNION = """
          WHEN d.invalidStatus = 1 THEN 1 ELSE 0 END AS platform_offline,
     NULL AS deadline
   FROM ods_boss_job_detail d
-""" % (_json_tags('l.skills'), _json_tags('l.welfareList'),
-       _json_tags('d.showSkills'), _json_tags('d.labels'))
+""" % (_json_tags('d.showSkills'), _json_tags('d.labels'))
 
 SHIXISENG_ODS_SOURCE = """
   SELECT
