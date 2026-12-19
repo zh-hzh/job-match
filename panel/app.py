@@ -154,7 +154,12 @@ def _latest_eval(platform, job_key):
 
 
 def _pool_counts():
-    """待处理池：每个岗位取最新评估，排除已有投递记录的岗位。"""
+    """待处理池：每个岗位取最新评估，排除已有投递记录的岗位。
+
+    拆成两组数字：`total/passed/manual` 只算**在架**（7 天内观测到且平台没标下线），
+    `expired` 是其中已失效的条数。面板默认只显示在架，失效的收进「显示已失效」开关。
+    失效与否随阈值变化，所以不落列、每次查询现算（和当年删掉的 dwd_job.is_active 同理）。
+    """
     rows = query("""
         WITH latest AS (
           SELECT e.platform, e.job_key, e.pass_flag, e.needs_manual,
@@ -163,18 +168,27 @@ def _pool_counts():
                    ORDER BY e.created_at DESC, e.id DESC
                  ) AS rn
           FROM ads_job_eval e
+        ),
+        pool AS (
+          SELECT l.platform, l.job_key, l.pass_flag, l.needs_manual,
+                 CASE WHEN j.platform IS NULL THEN 1
+                      WHEN %s THEN 1 ELSE 0 END AS active
+          FROM latest l
+          LEFT JOIN ads_application a
+            ON a.platform = l.platform AND a.job_key = l.job_key
+          LEFT JOIN dwd_job j
+            ON j.platform = l.platform AND j.job_key = l.job_key
+          WHERE l.rn = 1
+            AND (l.pass_flag = 1 OR l.needs_manual = 1)
+            AND a.id IS NULL
         )
-        SELECT COUNT(*) AS total,
-               COALESCE(SUM(l.pass_flag = 1), 0) AS passed,
-               COALESCE(SUM(l.needs_manual = 1), 0) AS manual
-        FROM latest l
-        LEFT JOIN ads_application a
-          ON a.platform = l.platform AND a.job_key = l.job_key
-        WHERE l.rn = 1
-          AND (l.pass_flag = 1 OR l.needs_manual = 1)
-          AND a.id IS NULL
-    """)
-    return rows[0] if rows else {'total': 0, 'passed': 0, 'manual': 0}
+        SELECT COALESCE(SUM(active), 0) AS total,
+               COALESCE(SUM(active = 1 AND pass_flag = 1), 0) AS passed,
+               COALESCE(SUM(active = 1 AND needs_manual = 1), 0) AS manual,
+               COALESCE(SUM(active = 0), 0) AS expired
+        FROM pool
+    """ % ACTIVE_JOB_SQL.format(alias='j'))
+    return rows[0] if rows else {'total': 0, 'passed': 0, 'manual': 0, 'expired': 0}
 
 
 def _application(platform, job_key):
@@ -255,6 +269,7 @@ def meta():
             'total': int(pool['total'] or 0),
             'passed': int(pool['passed'] or 0),
             'manual': int(pool['manual'] or 0),
+            'expired': int(pool['expired'] or 0),
         },
         'application_counts': {r['status']: int(r['c']) for r in counts},
         'auto_apply': AUTO_APPLY,
@@ -262,7 +277,7 @@ def meta():
 
 
 @app.get('/api/jobs')
-def jobs(filter: str = 'todo', run_id: str | None = None):
+def jobs(filter: str = 'todo', run_id: str | None = None, include_expired: bool = False):
     run = _latest_run()
     if not run:
         return {'run': None, 'items': []}
@@ -272,8 +287,13 @@ def jobs(filter: str = 'todo', run_id: str | None = None):
     where = ['l.rn = 1', '(l.pass_flag = 1 OR l.needs_manual = 1)']
     if filter == 'todo':
         where.append('a.id IS NULL')
+        # 默认只看在架：失效岗位（平台标下线 / 超阈值没再观测到）收进开关里。
+        # dwd_job 没有这行时按「未知」处理照常显示，避免数据缺口被误当失效。
+        if not include_expired:
+            where.append('(j.platform IS NULL OR (%s))' % ACTIVE_JOB_SQL.format(alias='j'))
     elif filter == 'handled':
-        # 已处理只留在队列中的（待投递/待打招呼）和失败的；完成/忽略的看历史
+        # 已处理只留在队列中的（待投递/待打招呼）和失败的；完成/忽略的看历史。
+        # 这里不过滤失效：已确认/已投递的岗位即使下线也要留在队列里收尾（问题记录 98）。
         where.append("a.status IN ('待投递', '待打招呼', '失败')")
 
     rows = query("""

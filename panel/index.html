@@ -125,6 +125,9 @@
     <button class="chip active" data-filter="all">全部</button>
     <button class="chip" data-filter="pass" id="chipPass">仅通过</button>
     <button class="chip" data-filter="manual" id="chipManual">仅待确认</button>
+    <label class="muted" id="expiredWrap" style="display:inline-flex;margin-left:10px;align-items:center;gap:4px;cursor:pointer">
+      <input type="checkbox" id="expiredToggle"> 显示已失效<span id="expiredCount"></span>
+    </label>
     <div class="spacer"></div>
     <span class="muted" id="jobCount"></span>
   </div>
@@ -173,7 +176,7 @@
 <div class="toast" id="toast"></div>
 
 <script>
-const state = { tab: 'todo', jobFilter: 'all', meta: null, jobs: [], history: [] };
+const state = { tab: 'todo', jobFilter: 'all', includeExpired: false, meta: null, jobs: [], history: [] };
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
@@ -241,6 +244,8 @@ function renderMeta() {
   const poolTotal = Number(pool.total || 0);
   const poolPassed = Number(pool.passed || 0);
   const poolManual = Number(pool.manual || 0);
+  const poolExpired = Number(pool.expired || 0);
+  document.getElementById('expiredCount').textContent = poolExpired ? `（${poolExpired}）` : '';
   document.getElementById('runInfo').textContent = run
     ? `最新运行 ${run.run_id} · 待处理 ${poolTotal} 条（通过 ${poolPassed} / 待确认 ${poolManual}）`
     : '还没有评估结果';
@@ -254,6 +259,7 @@ function renderMeta() {
     ['待处理岗位', poolTotal],
     ['通过', poolPassed],
     ['待确认', poolManual],
+    ['待处理·已失效', poolExpired],
     ['待投递', pending],
     ['待打招呼', pendingGreet],
     ['已投递', applied],
@@ -371,7 +377,8 @@ async function loadMeta() {
 
 async function loadJobs() {
   const filter = state.tab === 'todo' ? 'todo' : 'handled';
-  const data = await api(`/api/jobs?filter=${filter}`);
+  const extra = state.tab === 'todo' && state.includeExpired ? '&include_expired=1' : '';
+  const data = await api(`/api/jobs?filter=${filter}${extra}`);
   state.jobs = data.items || [];
   renderJobs();
 }
@@ -499,6 +506,9 @@ document.querySelectorAll('.tabs button').forEach(btn => {
     btn.classList.add('active');
     state.tab = btn.dataset.tab;
     configureChips();
+    // 「显示已失效」只在待处理页有意义：已处理页不过滤失效（待收尾的岗要留着）
+    document.getElementById('expiredWrap').style.display =
+      state.tab === 'todo' ? 'inline-flex' : 'none';
     const isHistory = state.tab === 'history' || state.tab === 'ignored';
     document.getElementById('jobCard').hidden = isHistory;
     document.getElementById('jobToolbar').hidden = isHistory;
@@ -515,6 +525,11 @@ document.querySelectorAll('.chip').forEach(btn => {
     renderJobs();
   };
 });
+
+document.getElementById('expiredToggle').onchange = async ev => {
+  state.includeExpired = ev.target.checked;
+  await loadJobs();
+};
 
 document.getElementById('jobBody').addEventListener('click', ev => {
   const btn = ev.target.closest('button[data-action]');
